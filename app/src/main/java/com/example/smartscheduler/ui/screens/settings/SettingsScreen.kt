@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Category
@@ -153,6 +154,17 @@ fun SettingsScreen(
                     subtitle = "เก็บทุกอย่างเป็นไฟล์ ใช้ย้ายเครื่องหรือกันข้อมูลหาย",
                     onClick = onOpenBackup
                 )
+                HorizontalDivider(color = c.line)
+                val aiVm: AiKeyViewModel = hiltViewModel()
+                val aiKey by aiVm.key.collectAsState()
+                var aiDialog by remember { mutableStateOf(false) }
+                SettingsRow(
+                    icon = Icons.Filled.AutoAwesome,
+                    title = "AI อ่านตาราง",
+                    subtitle = if (aiKey.isBlank()) "ยังไม่ได้ใส่ API key · ใช้ key ของคุณเอง" else "API key ${maskKey(aiKey)}",
+                    onClick = { aiVm.refresh(); aiDialog = true }
+                )
+                if (aiDialog) AiKeyDialog(aiVm) { aiDialog = false }
             }
         }
         item {

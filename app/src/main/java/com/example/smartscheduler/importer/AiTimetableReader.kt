@@ -44,6 +44,26 @@ class AiTimetableReader @Inject constructor(
 
     val hasApiKey: Boolean get() = apiKey.isNotBlank()
 
+    /** ตรวจว่า key ใช้ได้ (เรียกรายชื่อโมเดล ไม่เสียค่าใช้จ่าย) คืน null = ใช้ได้ / ข้อความบอกปัญหา */
+    suspend fun testKey(key: String): String? = withContext(Dispatchers.IO) {
+        val k = key.trim()
+        if (k.isBlank()) return@withContext "ยังไม่ได้ใส่ key"
+        runCatching {
+            client.newCall(
+                Request.Builder().url("https://api.anthropic.com/v1/models?limit=1")
+                    .header("x-api-key", k).header("anthropic-version", "2023-06-01").get().build()
+            ).execute().use { r ->
+                when {
+                    r.isSuccessful -> null
+                    r.code == 401 -> "key ไม่ถูกต้อง ตรวจว่าคัดลอกมาครบ"
+                    r.code == 403 -> "key นี้ไม่มีสิทธิ์ใช้งาน ตรวจในหน้า Console"
+                    r.code == 429 -> null // ใช้ได้ แค่เรียกถี่ไป
+                    else -> "ตรวจไม่ผ่าน (รหัส ${r.code})"
+                }
+            }
+        }.getOrElse { "เชื่อมต่อไม่ได้ ตรวจอินเทอร์เน็ต" }
+    }
+
     @Serializable
     private data class AiEntry(
         val day: String = "",
