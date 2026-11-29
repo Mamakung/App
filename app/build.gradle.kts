@@ -54,7 +54,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // ย่อและสับชื่อโค้ด (R8) ให้อ่านย้อนจาก APK ยาก — กฎอยู่ใน proguard-rules.pro
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (releaseKeystore.exists()) signingConfigs.getByName("release")
             else signingConfigs.getByName("debug")
         }
