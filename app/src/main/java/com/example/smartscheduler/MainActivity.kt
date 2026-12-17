@@ -54,13 +54,16 @@ class MainActivity : ComponentActivity() {
     private fun readOpenDate(intent: android.content.Intent?) {
         val day = intent?.getLongExtra(EXTRA_OPEN_DATE, Long.MIN_VALUE) ?: Long.MIN_VALUE
         if (day != Long.MIN_VALUE) {
-            com.example.smartscheduler.widget.OpenDateRequest.date.value = java.time.LocalDate.ofEpochDay(day)
+            com.example.smartscheduler.widget.OpenDateRequest.date.value =
+                if (day == OPEN_TODAY) java.time.LocalDate.now() else java.time.LocalDate.ofEpochDay(day)
             intent?.removeExtra(EXTRA_OPEN_DATE)
         }
     }
 
     companion object {
         const val EXTRA_OPEN_DATE = "open_date"
+        /** ค่าพิเศษของ EXTRA_OPEN_DATE: เปิดหน้าเดือนที่วันนี้ */
+        const val OPEN_TODAY = Long.MAX_VALUE
         const val EXTRA_OPEN_BACKUP = "open_backup"
         const val EXTRA_OPEN_UPDATE = "open_update"
     }

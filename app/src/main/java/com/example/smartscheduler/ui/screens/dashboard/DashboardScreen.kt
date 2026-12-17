@@ -145,7 +145,9 @@ class DashboardViewModel @Inject constructor(
     private val prefs = context.getSharedPreferences("calendar", Context.MODE_PRIVATE)
     private val selected = MutableStateFlow(LocalDate.now())
     private val mode = MutableStateFlow(
+        // รายวันไม่จำ: เปิดแอปใหม่กลับมาหน้าเดือน
         runCatching { CalendarMode.valueOf(prefs.getString(KEY_MODE, null) ?: "") }.getOrDefault(CalendarMode.MONTH)
+            .let { if (it == CalendarMode.DAY) CalendarMode.MONTH else it }
     )
 
     /**
@@ -298,12 +300,12 @@ fun DashboardScreen(
 ) {
     val state by viewModel.state.collectAsState()
 
-    // แตะวันในวิดเจ็ตเดือน → เปิดรายวันของวันนั้น
+    // แตะวิดเจ็ต → หน้าเดือน เลือกวันนั้นไว้
     val openDate by com.example.smartscheduler.widget.OpenDateRequest.date.collectAsState()
     LaunchedEffect(openDate) {
         openDate?.let { d ->
+            viewModel.setMode(CalendarMode.MONTH)
             viewModel.select(d)
-            viewModel.setMode(CalendarMode.DAY)
             com.example.smartscheduler.widget.OpenDateRequest.date.value = null
         }
     }
@@ -346,9 +348,10 @@ fun DashboardScreen(
         ) {
             AppBarRow(onOpenBatchAssign = onOpenBatchAssign, onOpenImport = onOpenImport)
             SegmentedToggle(
-                options = CalendarMode.values().map { it.label },
-                selectedIndex = state.mode.ordinal,
-                onSelect = { viewModel.setMode(CalendarMode.values()[it]) }
+                // แถบบนมีแค่ เดือน / สัปดาห์ (รายวันเปิดจากการแตะวัน) อยู่หน้ารายวัน = ไม่มีปุ่มไหนเลือกอยู่
+                options = listOf(CalendarMode.MONTH, CalendarMode.WEEK).map { it.label },
+                selectedIndex = if (state.mode == CalendarMode.DAY) -1 else state.mode.ordinal,
+                onSelect = { viewModel.setMode(listOf(CalendarMode.MONTH, CalendarMode.WEEK)[it]) }
             )
             PeriodNav(
                 title = periodTitle(state.mode, state.date),

@@ -97,7 +97,8 @@ object TodayWidget {
     fun openApp(context: Context, requestCode: Int, date: LocalDate? = null): PendingIntent {
         val i = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (date != null) i.putExtra(MainActivity.EXTRA_OPEN_DATE, date.toEpochDay())
+        // ไม่ระบุวัน = วันนี้ (อ่านตอนแตะ ไม่ใช่ตอนวาดวิดเจ็ต)
+        i.putExtra(MainActivity.EXTRA_OPEN_DATE, date?.toEpochDay() ?: MainActivity.OPEN_TODAY)
         return PendingIntent.getActivity(context, requestCode, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 

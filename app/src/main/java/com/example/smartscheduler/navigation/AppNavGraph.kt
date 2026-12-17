@@ -84,6 +84,20 @@ fun AppNavGraph(startDestination: String = Routes.AUTH, openUpdateOnStart: Boole
             runCatching { navController.navigate(Routes.SETTINGS_BACKUP) }
         }
     }
+    // แตะวิดเจ็ต → ไปแท็บปฏิทิน (หน้าปฏิทินเปิดหน้าเดือนเอง) แม้ค้างอยู่หน้าอื่น
+    val openDate by com.example.smartscheduler.widget.OpenDateRequest.date.collectAsState()
+    LaunchedEffect(openDate) {
+        if (openDate != null && startDestination != Routes.AUTH &&
+            navController.currentBackStackEntry?.destination?.route != Routes.DASHBOARD
+        ) {
+            runCatching {
+                navController.navigate(Routes.DASHBOARD) {
+                    popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
     val updateViewModel = rememberAppUpdateViewModel()
     UpdateHost(updateViewModel, openedFromNotification = openUpdateOnStart)
     val backStackEntry by navController.currentBackStackEntryAsState()
