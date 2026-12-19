@@ -282,12 +282,20 @@ fun BoxScope.AddMenuFab(style: FabStyle, actions: List<AddMenuAction>) {
                             delay(90)
                             if (!wasOpen) hold.animateTo(1f, tween((HoldMillis - 90).toInt(), easing = LinearEasing))
                         }
-                        // รอว่าปล่อยก่อนครบเวลากดค้างหรือไม่
-                        val up = withTimeoutOrNull(HoldMillis) {
+                        // รอดูว่า: ปล่อย (= แตะ) / ลากออก (= เปิดเมนูทันที) / กดค้างครบเวลา (= เปิดเมนู)
+                        var dragged = false
+                        val up = if (wasOpen) null else withTimeoutOrNull(HoldMillis) {
                             var ev = awaitPointerEvent()
-                            while (ev.changes.none { it.changedToUp() }) ev = awaitPointerEvent()
+                            while (true) {
+                                if (ev.changes.any { it.changedToUp() }) break
+                                val ch = ev.changes.firstOrNull { it.id == down.id }
+                                if (ch != null && (ch.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                    dragged = true; break
+                                }
+                                ev = awaitPointerEvent()
+                            }
                             ev
-                        }
+                        }?.takeIf { !dragged }
                         if (up != null || wasOpen) {
                             // แตะ: สลับเปิด/ปิด
                             if (up == null) { // ถือค้างตอนเมนูเปิดอยู่ รอปล่อย
@@ -298,6 +306,7 @@ fun BoxScope.AddMenuFab(style: FabStyle, actions: List<AddMenuAction>) {
                             pressed = false
                             expanded = !wasOpen
                         } else {
+                            ring.cancel()
                             // กดค้าง: เปิดเมนู ลากไปเลือก ปล่อยเพื่อยืนยัน
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             scope.launch { hold.snapTo(0f) }
