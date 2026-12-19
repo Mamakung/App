@@ -93,6 +93,10 @@ class DateIconReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         DateIcon.applyIfBackground(context)
         DateIcon.scheduleMidnight(context)
+        // อัปเดตแอป/เปิดเครื่อง: วาดวิดเจ็ตใหม่ทันที ให้ปุ่มแตะใช้การทำงานของรุ่นใหม่ (ไม่ต้องรอเที่ยงคืน)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            runCatching { Widgets.refreshAll(context) }
+        }
     }
 
     companion object {

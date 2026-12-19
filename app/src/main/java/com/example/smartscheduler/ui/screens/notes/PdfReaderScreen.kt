@@ -100,6 +100,136 @@ class PdfReaderViewModel @Inject constructor(
     val direction: StateFlow<ReadDirection> = _direction.asStateFlow()
     fun setDirection(d: ReadDirection) { _direction.value = d; prefs.edit().putString("direction", d.name).apply() }
 
+    // ---------- รอยขีดเขียน (เก็บแยกไว้ที่ notes/<id>/marks.json ไม่แก้ไฟล์ต้นฉบับ และติดไปกับไฟล์สำรอง) ----------
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val marksFile get() = java.io.File(repo.noteDir(id), "marks.json")
+    private val _marks = MutableStateFlow(PdfMarks())
+    val marks: StateFlow<PdfMarks> = _marks.asStateFlow()
+    private val undoStack = ArrayDeque<PdfMarks>()
+    private val redoStack = ArrayDeque<PdfMarks>()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+    private var pending: PdfMarks? = null
+
+    private fun stacksChanged() { _canUndo.value = undoStack.isNotEmpty(); _canRedo.value = redoStack.isNotEmpty() }
+    private fun push(old: PdfMarks) {
+        undoStack.addLast(old); if (undoStack.size > 200) undoStack.removeFirst()
+        redoStack.clear(); stacksChanged()
+    }
+    /** เปลี่ยนแล้วจบในครั้งเดียว (เส้นใหม่ ข้อความใหม่) */
+    fun commit(m: PdfMarks) { if (m == _marks.value) return; push(_marks.value); _marks.value = m; scheduleSave() }
+    /** เปลี่ยนต่อเนื่อง (ลบ/ลากย้าย): เริ่ม → อัปเดตหลายครั้ง → จบ = ย้อนกลับได้ทีเดียว */
+    fun beginChange() { pending = _marks.value }
+    fun setLive(m: PdfMarks) { _marks.value = m }
+    fun endChange() {
+        val old = pending ?: return
+        pending = null
+        if (old != _marks.value) { push(old); scheduleSave() }
+    }
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        redoStack.addLast(_marks.value); _marks.value = prev; stacksChanged(); scheduleSave()
+    }
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.addLast(_marks.value); _marks.value = next; stacksChanged(); scheduleSave()
+    }
+    private var marksJob: Job? = null
+    private fun scheduleSave() {
+        marksJob?.cancel()
+        marksJob = viewModelScope.launch(Dispatchers.IO) { delay(400); saveMarksNow() }
+    }
+    private fun saveMarksNow() {
+        runCatching {
+            val m = _marks.value
+            val f = marksFile
+            if (m.isEmpty()) { f.delete(); return }
+            f.parentFile?.mkdirs()
+            val tmp = java.io.File(f.parentFile, "marks.json.tmp")
+            tmp.writeText(json.encodeToString(PdfMarks.serializer(), m))
+            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+        }
+    }
+
+    // ---------- ส่งออก ----------
+    /** ความคืบหน้าการสร้างไฟล์ (null = ไม่ได้ทำอยู่) */
+    private val _exporting = MutableStateFlow<Float?>(null)
+    val exporting: StateFlow<Float?> = _exporting.asStateFlow()
+
+    fun exportName(withMarks: Boolean): String {
+        val base = (_note.value?.title ?: "เอกสาร").removeSuffix(".pdf").removeSuffix(".PDF")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N} ._-]"), " ").trim().ifEmpty { "เอกสาร" }.take(80)
+        return if (withMarks) "$base-ขีดเขียน.pdf" else "$base.pdf"
+    }
+
+    /** เขียนไฟล์ PDF: ต้นฉบับ = คัดลอก, พร้อมรอย = วาดแต่ละหน้าเป็นภาพแล้ววาดรอยทับ */
+    private suspend fun writePdf(out: java.io.OutputStream, withMarks: Boolean) {
+        val path = _note.value?.filePath ?: error("no file")
+        if (!withMarks || _marks.value.isEmpty()) {
+            repo.fileOf(path).inputStream().use { it.copyTo(out) }
+            return
+        }
+        val marks = _marks.value
+        val doc = android.graphics.pdf.PdfDocument()
+        try {
+            val count = lock.withLock { renderer?.pageCount ?: 0 }
+            for (i in 0 until count) {
+                currentCoroutineContext().ensureActive()
+                lock.withLock {
+                    val r = renderer ?: error("closed")
+                    r.openPage(i).use { pg ->
+                        val pw = pg.width.coerceAtLeast(1); val ph = pg.height.coerceAtLeast(1)
+                        // ความละเอียด ~2 เท่าของ 72 dpi (ไม่เกิน 1700 พิกเซล) พอสำหรับอ่าน/พิมพ์ ไฟล์ไม่ใหญ่เกิน
+                        val scale = minOf(2f, 1700f / pw)
+                        val bw = (pw * scale).toInt().coerceAtLeast(1); val bh = (ph * scale).toInt().coerceAtLeast(1)
+                        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(AColor.WHITE)
+                        pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        val cv = android.graphics.Canvas(bmp)
+                        MarkPainter.draw(cv, marks, i, bw.toFloat(), bh.toFloat())
+                        val page = doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(pw, ph, i + 1).create())
+                        page.canvas.drawBitmap(bmp, null, android.graphics.Rect(0, 0, pw, ph), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                        doc.finishPage(page)
+                        bmp.recycle()
+                    }
+                }
+                _exporting.value = (i + 1f) / count
+            }
+            doc.writeTo(out)
+        } finally { doc.close() }
+    }
+
+    /** บันทึกลงไฟล์ที่ผู้ใช้เลือก */
+    fun exportTo(uri: android.net.Uri, withMarks: Boolean, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            _exporting.value = 0f
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri, "w")!!.use { writePdf(it, withMarks) } }.isSuccess
+            }
+            _exporting.value = null
+            done(ok)
+        }
+    }
+
+    /** สร้างไฟล์ชั่วคราวไว้แชร์ (cache/exports) */
+    fun exportForShare(withMarks: Boolean, done: (android.net.Uri?) -> Unit) {
+        viewModelScope.launch {
+            _exporting.value = 0f
+            val uri = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = java.io.File(context.cacheDir, "exports").apply { deleteRecursively(); mkdirs() }
+                    val f = java.io.File(dir, exportName(withMarks))
+                    f.outputStream().use { writePdf(it, withMarks) }
+                    androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                }.getOrNull()
+            }
+            _exporting.value = null
+            done(uri)
+        }
+    }
+
     private var fd: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
     private val lock = Mutex()
@@ -112,6 +242,10 @@ class PdfReaderViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             val n = repo.getNote(id)
             _note.value = n
+            runCatching {
+                val f = marksFile
+                if (f.exists()) _marks.value = json.decodeFromString(PdfMarks.serializer(), f.readText())
+            }
             val path = n?.filePath
             if (path == null) { _error.value = true; return@launch }
             runCatching {
@@ -162,6 +296,7 @@ class PdfReaderViewModel @Inject constructor(
     override fun onCleared() {
         val n = _note.value
         if (n != null) GlobalScope.launch(NonCancellable) { repo.setLastPage(n.noteId, n.lastPage) }
+        if (marksJob?.isActive == true) { marksJob?.cancel(); saveMarksNow() }
         runCatching { renderer?.close() }
         runCatching { fd?.close() }
         cache.evictAll()
@@ -201,8 +336,21 @@ fun PdfReaderScreen(onBack: () -> Unit, viewModel: PdfReaderViewModel = hiltView
     val error by viewModel.error.collectAsState()
     val theme by viewModel.theme.collectAsState()
     val direction by viewModel.direction.collectAsState()
+    val marks by viewModel.marks.collectAsState()
+    val exporting by viewModel.exporting.collectAsState()
+    val markedPages = remember(marks) { marks.pages() }
+    var editPage by remember { mutableStateOf<Int?>(null) }
+    var exportSheet by remember { mutableStateOf(false) }
+    var saveWithMarks by remember { mutableStateOf(true) }
+    val ctx = LocalContext.current
+    val saveLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) viewModel.exportTo(uri, saveWithMarks) { ok ->
+            android.widget.Toast.makeText(ctx, if (ok) "บันทึกไฟล์แล้ว" else "บันทึกไม่สำเร็จ", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     val horizontal = direction == ReadDirection.HORIZONTAL
-    var dirMenu by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val thumbs = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -323,7 +471,7 @@ fun PdfReaderScreen(onBack: () -> Unit, viewModel: PdfReaderViewModel = hiltView
                         ) {
                             Box(Modifier.fillMaxSize().padding(top = 72.dp, bottom = 120.dp, start = 10.dp, end = 10.dp), contentAlignment = Alignment.Center) {
                                 Box(Modifier.aspectRatio(1f / ratio.coerceAtLeast(0.05f), matchHeightConstraintsFirst = true)) {
-                                    PageImage(viewModel, i, ratio, (boxWidth * quality(z.settled)).toInt(), filter)
+                                    PageImage(viewModel, i, ratio, (boxWidth * quality(z.settled)).toInt(), filter, marks = marks)
                                 }
                             }
                         }
@@ -336,7 +484,7 @@ fun PdfReaderScreen(onBack: () -> Unit, viewModel: PdfReaderViewModel = hiltView
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     itemsIndexed(ratios!!) { i, ratio ->
-                        PageImage(viewModel, i, ratio, (boxWidth * quality(listZoom.settled)).toInt(), filter)
+                        PageImage(viewModel, i, ratio, (boxWidth * quality(listZoom.settled)).toInt(), filter, marks = marks)
                     }
                 }
             }
@@ -365,29 +513,25 @@ fun PdfReaderScreen(onBack: () -> Unit, viewModel: PdfReaderViewModel = hiltView
                     "${current + 1} / $pages", style = MaterialTheme.typography.labelLarge, color = c.muted,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { goTo = true }.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
+                IconButton(onClick = { bars = true; editPage = current }) { Icon(Icons.Filled.Draw, contentDescription = "ขีดเขียน") }
+                IconButton(onClick = { exportSheet = true }) { Icon(Icons.Filled.Download, contentDescription = "ดาวน์โหลด / แชร์") }
                 Box {
-                    IconButton(onClick = { dirMenu = true }) {
-                        Icon(if (horizontal) Icons.Filled.SwapHoriz else Icons.Filled.SwapVert, contentDescription = "ทิศการอ่าน: ${direction.label}")
-                    }
-                    DropdownMenu(expanded = dirMenu, onDismissRequest = { dirMenu = false }) {
-                        ReadDirection.values().forEach { d ->
-                            DropdownMenuItem(
-                                text = { Text(d.label) },
-                                leadingIcon = { Icon(if (d == ReadDirection.HORIZONTAL) Icons.Filled.SwapHoriz else Icons.Filled.SwapVert, null) },
-                                trailingIcon = { if (direction == d) Icon(Icons.Filled.Check, null) },
-                                onClick = { viewModel.setDirection(d); dirMenu = false }
-                            )
-                        }
-                    }
-                }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.Contrast, contentDescription = "โหมดอ่าน") }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "โหมดอ่านและทิศการอ่าน") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         ReadingTheme.values().forEach { t ->
                             DropdownMenuItem(
                                 text = { Text(t.label) },
                                 leadingIcon = { if (theme == t) Icon(Icons.Filled.Check, null) else Spacer(Modifier.size(24.dp)) },
                                 onClick = { viewModel.setTheme(t); menu = false }
+                            )
+                        }
+                        HorizontalDivider()
+                        ReadDirection.values().forEach { d ->
+                            DropdownMenuItem(
+                                text = { Text(d.label) },
+                                leadingIcon = { Icon(if (d == ReadDirection.HORIZONTAL) Icons.Filled.SwapHoriz else Icons.Filled.SwapVert, null) },
+                                trailingIcon = { if (direction == d) Icon(Icons.Filled.Check, null) },
+                                onClick = { viewModel.setDirection(d); menu = false }
                             )
                         }
                         HorizontalDivider()
@@ -424,7 +568,14 @@ fun PdfReaderScreen(onBack: () -> Unit, viewModel: PdfReaderViewModel = hiltView
                                 .then(if (selected) Modifier.border(2.dp, c.now, RoundedCornerShape(3.dp)) else Modifier)
                                 .clickable { jump(i) }
                                 .semantics { contentDescription = "ไปหน้า ${i + 1}" }
-                        ) { PageImage(viewModel, i, ratio, 110, filter, thumb = true) }
+                        ) {
+                            PageImage(viewModel, i, ratio, 110, filter, thumb = true)
+                            // หน้าที่มีรอยขีดเขียน
+                            if (i in markedPages) Box(
+                                Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(Color(0xFFE0A52A)).border(1.5.dp, Color.White, androidx.compose.foundation.shape.CircleShape)
+                            )
+                        }
                     }
                 }
                 var drag by remember { mutableStateOf<Float?>(null) }
@@ -441,6 +592,59 @@ fun PdfReaderScreen(onBack: () -> Unit, viewModel: PdfReaderViewModel = hiltView
                 )
             }
         }
+
+        // โหมดขีดเขียน (เต็มจอ ทับหน้าอ่าน)
+        editPage?.let { start ->
+            // pointerInput ว่าง = กันการแตะทะลุลงไปหน้าอ่านด้านล่าง
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                PdfMarkupEditor(viewModel, start, filter) { p ->
+                    editPage = null
+                    jump(p)
+                }
+            }
+        }
+    }
+
+    if (exportSheet) {
+        ExportSheet(
+            hasMarks = !marks.isEmpty(),
+            pages = pages,
+            onDismiss = { exportSheet = false },
+            onSave = { withMarks ->
+                exportSheet = false
+                saveWithMarks = withMarks
+                saveLauncher.launch(viewModel.exportName(withMarks))
+            },
+            onShare = { withMarks ->
+                exportSheet = false
+                viewModel.exportForShare(withMarks) { uri ->
+                    if (uri == null) android.widget.Toast.makeText(ctx, "สร้างไฟล์ไม่สำเร็จ", android.widget.Toast.LENGTH_SHORT).show()
+                    else {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("application/pdf")
+                            .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        runCatching { ctx.startActivity(android.content.Intent.createChooser(send, "แชร์ไฟล์ PDF")) }
+                    }
+                }
+            }
+        )
+    }
+
+    exporting?.let { prog ->
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = c.surface,
+            title = { Text("กำลังสร้างไฟล์ PDF") },
+            text = {
+                Column {
+                    LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth(), color = c.ink)
+                    Spacer(Modifier.height(8.dp))
+                    Text("${(prog * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                }
+            },
+            confirmButton = {}
+        )
     }
 
     if (goTo && pages > 0) {
@@ -487,7 +691,7 @@ private fun Pill(text: String) {
 }
 
 @Composable
-private fun PageImage(vm: PdfReaderViewModel, index: Int, ratio: Float, widthPx: Int, filter: ColorFilter?, thumb: Boolean = false) {
+internal fun PageImage(vm: PdfReaderViewModel, index: Int, ratio: Float, widthPx: Int, filter: ColorFilter?, thumb: Boolean = false, marks: PdfMarks? = null) {
     var bmp by remember(index) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(index, widthPx) {
         if (widthPx > 0) vm.render(index, widthPx)?.let { bmp = it.asImageBitmap() }
@@ -500,6 +704,59 @@ private fun PageImage(vm: PdfReaderViewModel, index: Int, ratio: Float, widthPx:
                 it, contentDescription = if (thumb) null else "หน้า ${index + 1}",
                 contentScale = ContentScale.FillBounds, colorFilter = filter, modifier = Modifier.fillMaxSize()
             )
+        }
+        if (marks != null) MarksOverlay(marks, index)
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExportSheet(hasMarks: Boolean, pages: Int, onDismiss: () -> Unit, onSave: (Boolean) -> Unit, onShare: (Boolean) -> Unit) {
+    val c = AppTheme.colors
+    var shareMarks by remember { mutableStateOf(hasMarks) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.surface) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp)) {
+            Text("ดาวน์โหลดเป็น PDF", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            ExportRow(
+                Icons.Filled.PictureAsPdf, "PDF พร้อมรอยขีดเขียน",
+                if (hasMarks) "ไฮไลต์ ปากกา ข้อความ โน้ต ติดอยู่ในไฟล์ · $pages หน้า" else "ยังไม่มีรอยขีดเขียน (ได้ไฟล์เหมือนต้นฉบับ)",
+                enabled = hasMarks
+            ) { onSave(true) }
+            ExportRow(Icons.Filled.Description, "PDF ต้นฉบับ", "ไม่มีรอยขีดเขียน") { onSave(false) }
+            HorizontalDivider(color = c.line)
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("แชร์ไปแอปอื่น", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (hasMarks) {
+                    Text("รวมรอยขีดเขียน", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    Spacer(Modifier.width(6.dp))
+                    Switch(checked = shareMarks, onCheckedChange = { shareMarks = it })
+                }
+            }
+            ExportRow(Icons.Filled.Share, "แชร์", "ส่งไปแอปอื่น เช่น LINE อีเมล Drive") { onShare(shareMarks && hasMarks) }
+            if (hasMarks) Text(
+                "ไฟล์ที่มีรอยขีดเขียน แต่ละหน้าจะเป็นรูปภาพ (คัดลอก/ค้นหาตัวหนังสือในไฟล์นั้นไม่ได้) ไฟล์ต้นฉบับในแอปไม่ถูกแก้",
+                style = MaterialTheme.typography.labelSmall, color = c.muted, modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val c = AppTheme.colors
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.ground), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = if (enabled) c.ink else c.muted)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = if (enabled) c.ink else c.muted)
+            Text(sub, style = MaterialTheme.typography.labelMedium, color = c.muted)
         }
     }
 }

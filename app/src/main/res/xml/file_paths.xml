@@ -3,5 +3,6 @@
 <paths>
     <cache-path name="updates" path="updates/" />
     <cache-path name="samples" path="samples/" />
+    <cache-path name="exports" path="exports/" />
     <files-path name="notes" path="notes/" />
 </paths>
