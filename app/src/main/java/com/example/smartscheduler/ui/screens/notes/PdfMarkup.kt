@@ -228,7 +228,6 @@ fun MarksOverlay(marks: PdfMarks, page: Int, modifier: Modifier = Modifier, live
 
 // ---------- หน้าขีดเขียน ----------
 
-private data class TextEdit(val existing: MarkText?, val page: Int, val x: Float, val y: Float, val sticky: Boolean)
 
 /** โหมดขีดเขียนของ PDF */
 @Composable
@@ -251,80 +250,42 @@ fun PdfMarkupEditor(
     }
 }
 
+/** สถานะเครื่องมือขีดเขียน: เครื่องมือที่เลือก + สีและขนาด (จำแยกตามเครื่องมือ) */
+class MarkTools(default: MarkTool) {
+    var tool by mutableStateOf(default)
+    val colorOf = mutableStateMapOf(MarkTool.PEN to MarkColors[5], MarkTool.HIGHLIGHT to MarkColors[0], MarkTool.TEXT to MarkColors[4], MarkTool.NOTE to MarkColors[0])
+    val sizeOf = mutableStateMapOf(MarkTool.PEN to 0.3f, MarkTool.HIGHLIGHT to 0.4f, MarkTool.ERASER to 0.4f, MarkTool.TEXT to 0.35f, MarkTool.NOTE to 0.3f)
+}
+
+@Composable
+fun rememberMarkTools(default: MarkTool): MarkTools = remember { MarkTools(default) }
+
+/** คำขอพิมพ์/แก้ข้อความหรือโน้ตแปะ (เกิดจากการแตะบนหน้า) */
+data class MarkTextEdit(val existing: MarkText?, val page: Int, val x: Float, val y: Float, val sticky: Boolean)
+
 /**
- * หน้าขีดเขียน (ใช้ทั้ง PDF และกระดานวาดในโน้ต): ปากกา / ไฮไลต์ / ยางลบ / ข้อความ / โน้ต + ย้อนกลับ/ทำซ้ำ
+ * ชั้นวาดที่รับนิ้ว: วางทับหน้า/กระดาน (ขนาดเท่ากัน) แล้วเขียนตามเครื่องมือใน [tools]
  * ลากนิ้วเดียวเพื่อเขียน (สองนิ้ว = ยกเลิกเส้นที่กำลังลาก)
  */
 @Composable
-fun MarkEditor(
+fun MarkSurface(
     history: MarkHistory,
-    pages: Int,
-    startPage: Int,
-    ratioOf: (Int) -> Float,
-    defaultTool: MarkTool,
-    onDone: (page: Int) -> Unit,
-    extraTop: @Composable RowScope.() -> Unit = {},
-    pageContent: @Composable BoxScope.(page: Int, widthPx: Int) -> Unit
+    page: Int,
+    tools: MarkTools,
+    onTextRequest: (MarkTextEdit) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val c = AppTheme.colors
     val vm = history
     val marks by vm.marks.collectAsState()
-    val canUndo by vm.canUndo.collectAsState()
-    val canRedo by vm.canRedo.collectAsState()
-    var page by remember { mutableIntStateOf(startPage.coerceIn(0, (pages - 1).coerceAtLeast(0))) }
-    var tool by remember { mutableStateOf(defaultTool) }
-    // จำสีและขนาดแยกตามเครื่องมือ
-    val colorOf = remember { mutableStateMapOf(MarkTool.PEN to MarkColors[5], MarkTool.HIGHLIGHT to MarkColors[0], MarkTool.TEXT to MarkColors[4], MarkTool.NOTE to MarkColors[0]) }
-    val sizeOf = remember { mutableStateMapOf(MarkTool.PEN to 0.3f, MarkTool.HIGHLIGHT to 0.4f, MarkTool.ERASER to 0.4f, MarkTool.TEXT to 0.35f, MarkTool.NOTE to 0.3f) }
     var live by remember { mutableStateOf<MarkStroke?>(null) }
     var eraserAt by remember { mutableStateOf<Offset?>(null) }
-    var textEdit by remember { mutableStateOf<TextEdit?>(null) }
-
-    BackHandler { onDone(page) }
-
-    val curTool by rememberUpdatedState(tool)
-    val curColor by rememberUpdatedState(colorOf[tool] ?: MarkColors[0])
-    val curSize by rememberUpdatedState(sizeOf[tool] ?: 0.4f)
+    val curTool by rememberUpdatedState(tools.tool)
+    val curColor by rememberUpdatedState(tools.colorOf[tools.tool] ?: MarkColors[0])
+    val curSize by rememberUpdatedState(tools.sizeOf[tools.tool] ?: 0.4f)
     val curPage by rememberUpdatedState(page)
-
-    Column(Modifier.fillMaxSize().background(Color(0xFF2B3330))) {
-        // แถบบน: ย้อนกลับ ทำซ้ำ หน้า เสร็จ
-        Row(
-            Modifier.fillMaxWidth().background(c.surface).statusBarsPadding().padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = vm::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "ย้อนกลับ") }
-            IconButton(onClick = vm::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "ทำซ้ำ") }
-            Spacer(Modifier.weight(1f))
-            if (pages > 1) {
-                IconButton(onClick = { if (page > 0) page-- }, enabled = page > 0) { Icon(Icons.Filled.ChevronLeft, contentDescription = "หน้าก่อน") }
-                Text("หน้า ${page + 1} / $pages", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                IconButton(onClick = { if (page < pages - 1) page++ }, enabled = page < pages - 1) { Icon(Icons.Filled.ChevronRight, contentDescription = "หน้าถัดไป") }
-                Spacer(Modifier.weight(1f))
-            }
-            extraTop()
-            Button(
-                onClick = { onDone(page) },
-                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.surface),
-                contentPadding = PaddingValues(horizontal = 14.dp)
-            ) {
-                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("เสร็จ")
-            }
-        }
-
-        // หน้า PDF + ชั้นวาด
-        Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp), contentAlignment = Alignment.Center) {
-            val ratio = ratioOf(page)
-            var widthPx by remember { mutableIntStateOf(0) }
-            Box(
-                Modifier.aspectRatio(1f / ratio.coerceAtLeast(0.05f), matchHeightConstraintsFirst = true)
-                    .onSizeChanged { widthPx = it.width }
-            ) {
-                pageContent(page, widthPx)
+    val onText by rememberUpdatedState(onTextRequest)
                 Canvas(
-                    Modifier.fillMaxSize().pointerInput(Unit) {
+                    modifier.fillMaxSize().pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val W = size.width.toFloat().coerceAtLeast(1f)
@@ -410,8 +371,8 @@ fun MarkEditor(
                                     }
                                     if (hit != null) vm.endChange()
                                     if (!moved) {
-                                        textEdit = if (hit != null) TextEdit(hit, p0, hit.x, hit.y, hit.sticky)
-                                        else TextEdit(null, p0, nx(start).coerceAtMost(0.9f), ny(start).coerceAtMost(0.95f), t == MarkTool.NOTE)
+                                        onText(if (hit != null) MarkTextEdit(hit, p0, hit.x, hit.y, hit.sticky)
+                                        else MarkTextEdit(null, p0, nx(start).coerceAtMost(0.9f), ny(start).coerceAtMost(0.95f), t == MarkTool.NOTE))
                                     }
                                 }
                             }
@@ -420,16 +381,18 @@ fun MarkEditor(
                 ) {
                     drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, marks, page, size.width, size.height, live) }
                     eraserAt?.let { o ->
-                        val r = markSize(MarkTool.ERASER, sizeOf[MarkTool.ERASER] ?: 0.4f) * size.width
+                        val r = markSize(MarkTool.ERASER, tools.sizeOf[MarkTool.ERASER] ?: 0.4f) * size.width
                         drawCircle(Color(0x33000000), r, o)
                         drawCircle(Color(0xFF18302C), r, o, style = Stroke(2f))
                     }
                 }
-            }
-        }
+}
 
-        // แถบเครื่องมือ
-        Column(Modifier.fillMaxWidth().background(c.surface).navigationBarsPadding().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)) {
+/** แผงเครื่องมือ: ปากกา ไฮไลต์ ยางลบ ข้อความ โน้ต + สี + ขนาด */
+@Composable
+fun MarkToolPanel(tools: MarkTools, multiPage: Boolean, modifier: Modifier = Modifier) {
+    val c = AppTheme.colors
+    Column(modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 MarkTool.values().forEach { t ->
                     ToolButton(
@@ -440,58 +403,62 @@ fun MarkEditor(
                             MarkTool.TEXT -> Icons.Filled.TextFields
                             MarkTool.NOTE -> Icons.Filled.StickyNote2
                         },
-                        label = t.label, selected = tool == t
-                    ) { tool = t }
+                        label = t.label, selected = tools.tool == t
+                    ) { tools.tool = t }
                 }
             }
-            if (tool != MarkTool.ERASER) {
+            if (tools.tool != MarkTool.ERASER) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
                     MarkColors.forEach { col ->
-                        val sel = colorOf[tool] == col
+                        val sel = tools.colorOf[tools.tool] == col
                         Box(
                             Modifier.size(30.dp).clip(CircleShape)
                                 .then(if (sel) Modifier.border(2.5.dp, c.ink, CircleShape) else Modifier.border(1.dp, c.line, CircleShape))
                                 .padding(if (sel) 4.dp else 2.dp).clip(CircleShape).background(Color(col))
-                                .clickable { colorOf[tool] = col }
+                                .clickable { tools.colorOf[tools.tool] = col }
                                 .semantics { contentDescription = "สี" }
                         )
                     }
                 }
             }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (tool == MarkTool.TEXT || tool == MarkTool.NOTE) "ขนาด" else "หนา", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                Text(if (tools.tool == MarkTool.TEXT || tools.tool == MarkTool.NOTE) "ขนาด" else "หนา", style = MaterialTheme.typography.labelMedium, color = c.muted)
                 Slider(
-                    value = sizeOf[tool] ?: 0.4f, onValueChange = { sizeOf[tool] = it },
+                    value = tools.sizeOf[tools.tool] ?: 0.4f, onValueChange = { tools.sizeOf[tools.tool] = it },
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp).height(32.dp)
                 )
                 // ตัวอย่างความหนา
                 Box(Modifier.width(44.dp).height(24.dp), contentAlignment = Alignment.Center) {
-                    val col = Color(colorOf[tool] ?: MarkColors[5])
-                    val frac = markSize(tool, sizeOf[tool] ?: 0.4f)
+                    val col = Color(tools.colorOf[tools.tool] ?: MarkColors[5])
+                    val frac = markSize(tools.tool, tools.sizeOf[tools.tool] ?: 0.4f)
                     val dp = (frac * 360).coerceIn(2f, 22f).dp
-                    when (tool) {
+                    when (tools.tool) {
                         MarkTool.TEXT, MarkTool.NOTE -> Text("ก", color = col, fontWeight = FontWeight.SemiBold, fontSize = (frac * 360).coerceIn(10f, 26f).sp)
                         MarkTool.ERASER -> Box(Modifier.size(dp).clip(CircleShape).border(1.5.dp, c.ink, CircleShape))
-                        else -> Box(Modifier.fillMaxWidth().height(dp).clip(RoundedCornerShape(dp / 2)).background(if (tool == MarkTool.HIGHLIGHT) col.copy(alpha = 0.45f) else col))
+                        else -> Box(Modifier.fillMaxWidth().height(dp).clip(RoundedCornerShape(dp / 2)).background(if (tools.tool == MarkTool.HIGHLIGHT) col.copy(alpha = 0.45f) else col))
                     }
                 }
             }
             Text(
-                when (tool) {
-                    MarkTool.PEN, MarkTool.HIGHLIGHT -> if (pages > 1) "ลากนิ้วเดียวเพื่อเขียน · ปุ่ม < > เปลี่ยนหน้า" else "ลากนิ้วเดียวเพื่อเขียนหรือวาด"
+                when (tools.tool) {
+                    MarkTool.PEN, MarkTool.HIGHLIGHT -> if (multiPage) "ลากนิ้วเดียวเพื่อเขียน · ปุ่ม < > เปลี่ยนหน้า" else "ลากนิ้วเดียวเพื่อเขียนหรือวาด"
                     MarkTool.ERASER -> "ลากผ่านเส้นหรือข้อความเพื่อลบ · ลบพลาดกดย้อนกลับได้"
                     MarkTool.TEXT -> "แตะบนหน้าเพื่อพิมพ์ · แตะข้อความเดิมเพื่อแก้ · ลากเพื่อย้าย"
                     MarkTool.NOTE -> "แตะบนหน้าเพื่อแปะโน้ต · แตะโน้ตเดิมเพื่อแก้ · ลากเพื่อย้าย"
                 },
                 style = MaterialTheme.typography.labelSmall, color = c.muted
             )
-        }
     }
+}
 
-    textEdit?.let { e ->
+/** หน้าต่างพิมพ์/แก้/ลบ ข้อความหรือโน้ตแปะ */
+@Composable
+fun MarkTextDialog(history: MarkHistory, tools: MarkTools, e: MarkTextEdit, onClose: () -> Unit) {
+    val c = AppTheme.colors
+    val vm = history
         var text by remember(e) { mutableStateOf(e.existing?.text ?: "") }
         AlertDialog(
-            onDismissRequest = { textEdit = null },
+            onDismissRequest = { onClose() },
             containerColor = c.surface,
             title = { Text(if (e.sticky) (if (e.existing == null) "แปะโน้ต" else "แก้โน้ต") else (if (e.existing == null) "เพิ่มข้อความ" else "แก้ข้อความ")) },
             text = {
@@ -512,11 +479,11 @@ fun MarkEditor(
                             val tl = if (e.sticky) MarkTool.NOTE else MarkTool.TEXT
                             vm.commit(m.copy(texts = m.texts + MarkText(
                                 id = System.nanoTime(), page = e.page, x = e.x, y = e.y, text = t,
-                                color = colorOf[tl] ?: MarkColors[4], size = markSize(tl, sizeOf[tl] ?: 0.35f), sticky = e.sticky
+                                color = tools.colorOf[tl] ?: MarkColors[4], size = markSize(tl, tools.sizeOf[tl] ?: 0.35f), sticky = e.sticky
                             )))
                         }
                     }
-                    textEdit = null
+                    onClose()
                 }) { Text("บันทึก") }
             },
             dismissButton = {
@@ -524,13 +491,79 @@ fun MarkEditor(
                     if (e.existing != null) TextButton(onClick = {
                         val m = vm.marks.value
                         vm.commit(m.copy(texts = m.texts.filterNot { it.id == e.existing.id }))
-                        textEdit = null
+                        onClose()
                     }) { Text("ลบ", color = c.now) }
-                    TextButton(onClick = { textEdit = null }) { Text("ยกเลิก") }
+                    TextButton(onClick = { onClose() }) { Text("ยกเลิก") }
                 }
             }
         )
+}
+
+/** หน้าขีดเขียนเต็มจอ (PDF): แถบบน + หน้า + แผงเครื่องมือ */
+@Composable
+fun MarkEditor(
+    history: MarkHistory,
+    pages: Int,
+    startPage: Int,
+    ratioOf: (Int) -> Float,
+    defaultTool: MarkTool,
+    onDone: (page: Int) -> Unit,
+    extraTop: @Composable RowScope.() -> Unit = {},
+    pageContent: @Composable BoxScope.(page: Int, widthPx: Int) -> Unit
+) {
+    val c = AppTheme.colors
+    val vm = history
+    val canUndo by vm.canUndo.collectAsState()
+    val canRedo by vm.canRedo.collectAsState()
+    var page by remember { mutableIntStateOf(startPage.coerceIn(0, (pages - 1).coerceAtLeast(0))) }
+    val tools = rememberMarkTools(defaultTool)
+    var textEdit by remember { mutableStateOf<MarkTextEdit?>(null) }
+
+    BackHandler { onDone(page) }
+
+    Column(Modifier.fillMaxSize().background(Color(0xFF2B3330))) {
+        // แถบบน: ย้อนกลับ ทำซ้ำ หน้า เสร็จ
+        Row(
+            Modifier.fillMaxWidth().background(c.surface).statusBarsPadding().padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = vm::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "ย้อนกลับ") }
+            IconButton(onClick = vm::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "ทำซ้ำ") }
+            Spacer(Modifier.weight(1f))
+            if (pages > 1) {
+                IconButton(onClick = { if (page > 0) page-- }, enabled = page > 0) { Icon(Icons.Filled.ChevronLeft, contentDescription = "หน้าก่อน") }
+                Text("หน้า ${page + 1} / $pages", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = { if (page < pages - 1) page++ }, enabled = page < pages - 1) { Icon(Icons.Filled.ChevronRight, contentDescription = "หน้าถัดไป") }
+                Spacer(Modifier.weight(1f))
+            }
+            extraTop()
+            Button(
+                onClick = { onDone(page) },
+                colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.surface),
+                contentPadding = PaddingValues(horizontal = 14.dp)
+            ) {
+                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("เสร็จ")
+            }
+        }
+
+        // หน้า + ชั้นวาด
+        Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp), contentAlignment = Alignment.Center) {
+            val ratio = ratioOf(page)
+            var widthPx by remember { mutableIntStateOf(0) }
+            Box(
+                Modifier.aspectRatio(1f / ratio.coerceAtLeast(0.05f), matchHeightConstraintsFirst = true)
+                    .onSizeChanged { widthPx = it.width }
+            ) {
+                pageContent(page, widthPx)
+                MarkSurface(vm, page, tools, onTextRequest = { textEdit = it })
+            }
+        }
+        MarkToolPanel(tools, multiPage = pages > 1, modifier = Modifier.background(c.surface).navigationBarsPadding())
     }
+
+    textEdit?.let { e -> MarkTextDialog(vm, tools, e) { textEdit = null } }
 }
 
 @Composable

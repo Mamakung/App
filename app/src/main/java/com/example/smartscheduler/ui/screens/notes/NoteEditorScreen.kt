@@ -22,6 +22,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -346,9 +348,42 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     var drawing by remember { mutableStateOf<NoteBlock.Drawing?>(null) }
     val drawings by viewModel.drawings.collectAsState()
     val firstFocus = remember { FocusRequester() }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
-    fun leave() { viewModel.finish(); onBack() }
+    // ---- วาด/เขียนลายมือในหน้าโน้ตเลย (ไม่เปิดหน้าใหม่) ----
+    val drawTools = rememberMarkTools(MarkTool.PEN)
+    var drawText by remember { mutableStateOf<MarkTextEdit?>(null) }
+    val drawLoaded = drawing?.let { drawings[it.path] != null } ?: false
+    val drawHistory = remember(drawing?.path, drawLoaded) {
+        val b = drawing ?: return@remember null
+        val d = drawings[b.path] ?: return@remember null
+        MarkHistory(d.marks) { m -> viewModel.saveDrawing(b.path, (viewModel.drawings.value[b.path] ?: d).copy(marks = m)) }
+    }
+    fun startDrawing(b: NoteBlock.Drawing) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        drawing = b
+    }
+    fun finishDrawing() {
+        val b = drawing ?: return
+        drawing = null
+        drawText = null
+        val d = viewModel.drawings.value[b.path]
+        // ไม่ได้เขียนอะไร = เอากระดานออก
+        if (d == null || d.marks.isEmpty()) viewModel.removeMedia(b.id) else viewModel.saveDrawing(b.path, d, now = true)
+    }
+
+    fun leave() { finishDrawing(); viewModel.finish(); onBack() }
     BackHandler { leave() }
+    BackHandler(enabled = drawing != null) { finishDrawing() }
+    // กระดานใหม่: เลื่อนให้เห็นทั้งกระดาน
+    LaunchedEffect(drawing?.id) {
+        val id = drawing?.id ?: return@LaunchedEffect
+        val idx = blocks.indexOfFirst { it.id == id }
+        if (idx >= 0) runCatching { listState.animateScrollToItem(idx + 1) }
+    }
 
     fun cursorAt(): Pair<String?, Int> {
         val id = activeId ?: blocks.lastOrNull { it is NoteBlock.Text }?.id
@@ -386,7 +421,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
             }
         }
 
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
             item(key = "title") {
                 var title by remember(note?.noteId) { mutableStateOf(note?.title ?: "") }
                 LaunchedEffect(note?.noteId) { title = note?.title ?: "" }
@@ -408,7 +443,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                         value = fields[b.id] ?: TextFieldValue(b.text),
                         placeholder = if (blocks.size == 1) "เริ่มเขียน… (หัวข้อ ตัวหนา รายการติ๊ก ใช้แถบด้านล่าง)" else null,
                         onChange = { v -> fields[b.id] = v; viewModel.setText(b.id, v.text) },
-                        onFocus = { activeId = b.id }
+                        onFocus = { activeId = b.id; if (drawing != null) finishDrawing() }
                     )
                     is NoteBlock.Image -> ImageBlock(viewModel.fileOf(b.path), onRemove = { removing = b })
                     is NoteBlock.Attachment -> AttachmentBlock(b, onOpen = {
@@ -421,12 +456,57 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                     }, onRemove = { removing = b })
                     is NoteBlock.Drawing -> {
                         LaunchedEffect(b.path) { viewModel.loadDrawing(b.path) }
-                        DrawingBlock(drawings[b.path], onOpen = { drawing = b }, onRemove = { removing = b })
+                        val active = drawing?.id == b.id && drawHistory != null
+                        DrawingBlock(
+                            data = drawings[b.path],
+                            active = active,
+                            onOpen = { if (drawing != null) finishDrawing(); startDrawing(b) },
+                            onRemove = { removing = b }
+                        ) {
+                            if (active) MarkSurface(drawHistory!!, 0, drawTools, onTextRequest = { drawText = it })
+                        }
                     }
                 }
             }
         }
 
+        val dh = drawHistory
+        val db = drawing
+        if (db != null && dh != null) {
+            // แถบวาด: แทนแถบจัดรูปแบบตอนกำลังวาด
+            val canUndo by dh.canUndo.collectAsState()
+            val canRedo by dh.canRedo.collectAsState()
+            val paper = drawings[db.path]?.paperStyle ?: PaperStyle.LINES
+            Surface(color = c.surface) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = dh::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "ย้อนกลับ") }
+                        IconButton(onClick = dh::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "ทำซ้ำ") }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = {
+                            val d = drawings[db.path] ?: return@IconButton
+                            val next = PaperStyle.values()[(paper.ordinal + 1) % PaperStyle.values().size]
+                            viewModel.saveDrawing(db.path, d.copy(paper = next.name))
+                        }) {
+                            Icon(
+                                when (paper) { PaperStyle.PLAIN -> Icons.Filled.CropSquare; PaperStyle.LINES -> Icons.Filled.FormatLineSpacing; PaperStyle.GRID -> Icons.Filled.GridOn },
+                                contentDescription = "พื้นกระดาน: ${paper.label} (แตะเพื่อเปลี่ยน)"
+                            )
+                        }
+                        Button(
+                            onClick = { finishDrawing() },
+                            colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.surface),
+                            contentPadding = PaddingValues(horizontal = 14.dp)
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("เสร็จ")
+                        }
+                    }
+                    MarkToolPanel(drawTools, multiPage = false)
+                }
+            }
+        } else {
         // แถบเครื่องมือ (อยู่เหนือคีย์บอร์ด)
         Surface(color = c.surface) {
             Row(
@@ -440,29 +520,16 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                 ToolButton(Icons.AutoMirrored.Filled.FormatListBulleted, "รายการจุด") { edit { togglePrefix(it, NoteDoc.BULLET) } }
                 ToolButton(Icons.Filled.Draw, "เขียน/วาด") {
                     val (id, cur) = cursorAt()
-                    viewModel.insertDrawing(id, cur)?.let { drawing = it }
+                    viewModel.insertDrawing(id, cur)?.let { startDrawing(it) }
                 }
                 ToolButton(Icons.Filled.Image, "แทรกรูป") { pickImage.launch("image/*") }
                 ToolButton(Icons.Filled.AttachFile, "แนบไฟล์") { pickFile.launch(arrayOf("*/*")) }
             }
         }
-    }
-
-    // กระดานเขียน/วาดเต็มจอ
-    drawing?.let { b ->
-        val d = drawings[b.path]
-        if (d != null) Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
-            DrawingBoard(
-                initial = d,
-                onSave = { viewModel.saveDrawing(b.path, it) },
-                onDone = { fin ->
-                    drawing = null
-                    // ไม่ได้เขียนอะไร = เอากระดานออก
-                    if (fin.marks.isEmpty()) viewModel.removeMedia(b.id) else viewModel.saveDrawing(b.path, fin, now = true)
-                }
-            )
         }
     }
+
+    drawText?.let { e -> drawHistory?.let { h -> MarkTextDialog(h, drawTools, e) { drawText = null } } }
     }
 
     // บันทึกใหม่: โฟกัสที่ชื่อเลย

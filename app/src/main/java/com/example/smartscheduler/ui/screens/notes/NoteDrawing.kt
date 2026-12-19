@@ -10,11 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.CropSquare
-import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -61,66 +57,44 @@ private fun DrawScope.drawPaper(style: PaperStyle) {
     }
 }
 
-/** กระดานในหน้าโน้ต: แตะเพื่อเปิดเขียนต่อ */
+/** กระดานในหน้าโน้ต: แตะเพื่อเขียนต่อ · ตอนกำลังวาด ([active]) ชั้นวาดจาก [surface] จะรับนิ้ว */
 @Composable
-fun DrawingBlock(data: DrawingData?, onOpen: () -> Unit, onRemove: () -> Unit) {
+fun DrawingBlock(
+    data: DrawingData?,
+    active: Boolean,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+    surface: @Composable BoxScope.() -> Unit = {}
+) {
     val c = AppTheme.colors
     val ratio = data?.ratio ?: 1.25f
+    val shape = RoundedCornerShape(12.dp)
     Box(
         Modifier.fillMaxWidth().padding(vertical = 6.dp)
             .aspectRatio(1f / ratio)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, c.line, RoundedCornerShape(12.dp))
-            .clickable(onClick = onOpen)
-            .semantics { contentDescription = "ลายมือ/ภาพวาด แตะเพื่อแก้" }
+            .clip(shape)
+            .border(if (active) 2.dp else 1.dp, if (active) c.ink else c.line, shape)
+            .then(if (active) Modifier else Modifier.clickable(onClick = onOpen))
+            .semantics { contentDescription = if (active) "กระดานวาด กำลังเขียน" else "ลายมือ/ภาพวาด แตะเพื่อเขียนต่อ" }
     ) {
         if (data != null) Canvas(Modifier.fillMaxSize()) {
             drawPaper(data.paperStyle)
-            drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, data.marks, 0, size.width, size.height) }
+            if (!active) drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, data.marks, 0, size.width, size.height) }
         }
-        if (data == null || data.marks.isEmpty()) Row(
-            Modifier.align(Alignment.Center).clip(RoundedCornerShape(20.dp)).background(c.ground).padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.Draw, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("แตะเพื่อเขียนหรือวาด", style = MaterialTheme.typography.labelMedium, color = c.muted)
-        }
-        Box(
-            Modifier.align(Alignment.TopEnd).padding(6.dp).size(32.dp).clip(CircleShape).background(Color(0x99000000)).clickable(onClick = onRemove),
-            contentAlignment = Alignment.Center
-        ) { Icon(Icons.Filled.Close, contentDescription = "ลบลายมือ/ภาพวาด", tint = Color.White, modifier = Modifier.size(18.dp)) }
-    }
-}
-
-/** กระดานเขียน/วาดเต็มจอ: เครื่องมือชุดเดียวกับ PDF + เลือกพื้นกระดาน */
-@Composable
-fun DrawingBoard(initial: DrawingData, onSave: (DrawingData) -> Unit, onDone: (DrawingData) -> Unit) {
-    var paper by remember { mutableStateOf(initial.paperStyle) }
-    val paperNow by rememberUpdatedState(paper)
-    val saveNow by rememberUpdatedState(onSave)
-    val history = remember { MarkHistory(initial.marks) { m -> saveNow(initial.copy(paper = paperNow.name, marks = m)) } }
-    fun current() = initial.copy(paper = paper.name, marks = history.marks.value)
-
-    MarkEditor(
-        history = history,
-        pages = 1,
-        startPage = 0,
-        ratioOf = { initial.ratio },
-        defaultTool = MarkTool.PEN,
-        onDone = { onDone(current()) },
-        extraTop = {
-            IconButton(onClick = {
-                paper = PaperStyle.values()[(paper.ordinal + 1) % PaperStyle.values().size]
-                onSave(current())
-            }) {
-                Icon(
-                    when (paper) { PaperStyle.PLAIN -> Icons.Filled.CropSquare; PaperStyle.LINES -> Icons.Filled.FormatLineSpacing; PaperStyle.GRID -> Icons.Filled.GridOn },
-                    contentDescription = "พื้นกระดาน: ${paper.label} (แตะเพื่อเปลี่ยน)"
-                )
+        if (active) surface()
+        else {
+            if (data == null || data.marks.isEmpty()) Row(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(20.dp)).background(c.ground).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Draw, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("แตะเพื่อเขียนหรือวาด", style = MaterialTheme.typography.labelMedium, color = c.muted)
             }
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(32.dp).clip(CircleShape).background(Color(0x99000000)).clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.Close, contentDescription = "ลบลายมือ/ภาพวาด", tint = Color.White, modifier = Modifier.size(18.dp)) }
         }
-    ) { _, _ ->
-        Canvas(Modifier.fillMaxSize()) { drawPaper(paper) }
     }
 }
