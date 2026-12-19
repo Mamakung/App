@@ -252,7 +252,9 @@ fun AppVersionRow(viewModel: UpdateViewModel) {
             Text("เวอร์ชันแอป", style = MaterialTheme.typography.bodyLarge)
             Hint(state.currentVersion)
         }
-        if (state.step is UpdateStep.Downloading && !state.dialogVisible) {
+        if (!com.example.smartscheduler.BuildConfig.SELF_UPDATE) {
+            // รุ่น Play Store: อัปเดตผ่าน Google Play
+        } else if (state.step is UpdateStep.Downloading && !state.dialogVisible) {
             TextButton(onClick = viewModel::show) { Text("ดูการดาวน์โหลด") }
         } else {
             OutlinedButton(onClick = viewModel::checkManually, shape = MaterialTheme.shapes.small) { Text("ตรวจหาอัปเดต") }

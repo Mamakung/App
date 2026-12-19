@@ -99,7 +99,7 @@ fun AppNavGraph(startDestination: String = Routes.AUTH, openUpdateOnStart: Boole
         }
     }
     val updateViewModel = rememberAppUpdateViewModel()
-    UpdateHost(updateViewModel, openedFromNotification = openUpdateOnStart)
+    if (com.example.smartscheduler.BuildConfig.SELF_UPDATE) UpdateHost(updateViewModel, openedFromNotification = openUpdateOnStart)
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val categoryViewModel: CategoryViewModel = hiltViewModel()

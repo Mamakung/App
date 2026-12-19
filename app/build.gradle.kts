@@ -20,7 +20,7 @@ if (file("google-services.json").exists()) {
 
 android {
     namespace = "com.example.smartscheduler"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.example.smartscheduler"
@@ -38,6 +38,23 @@ android {
 
         // repo ที่แอปไปเช็กอัปเดต (GitHub Releases) ต้องเป็น public
         buildConfigField("String", "UPDATE_REPO", "\"${System.getenv("UPDATE_REPO") ?: "Mamakung/App"}\"")
+    }
+
+    // สองรุ่น: github = ติดตั้งเอง อัปเดตจาก GitHub Releases (แพ็กเกจเดิม)
+    //          play   = ส่งขึ้น Google Play (แพ็กเกจใหม่ อัปเดตผ่าน Play ไม่มีตัวอัปเดตในแอป)
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") {
+            dimension = "store"
+            buildConfigField("Boolean", "SELF_UPDATE", "true")
+        }
+        create("play") {
+            dimension = "store"
+            applicationId = "com.mamakung.planote"
+            // Google Play: แอปใหม่ต้อง target Android 16 (API 36)
+            targetSdk = 36
+            buildConfigField("Boolean", "SELF_UPDATE", "false")
+        }
     }
 
     // ทุกเวอร์ชันต้องเซ็นด้วยกุญแจเดียวกัน Android ถึงจะยอมให้ติดตั้งทับ (อัปเดต) ได้

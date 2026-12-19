@@ -76,14 +76,27 @@ jobs:
           # ถ้าไม่ได้ตั้ง secret รหัสผ่าน ให้ build.gradle ใช้ค่าเริ่มต้น
           [ -z "$SIGNING_STORE_PASSWORD" ] && unset SIGNING_STORE_PASSWORD
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk "SmartScheduler-$VERSION_NAME.apk"
+          ./gradlew assembleGithubRelease --stacktrace
+          cp app/build/outputs/apk/github/release/app-github-release.apk "SmartScheduler-$VERSION_NAME.apk"
+
+      # ไฟล์ .aab สำหรับอัปโหลดขึ้น Google Play (แพ็กเกจ com.mamakung.planote ไม่มีตัวอัปเดตจาก GitHub)
+      # ไม่ใส่ google-services.json เพราะผูกกับแพ็กเกจเดิม (แอปทำงานได้โดยไม่ต้องล็อกอิน)
+      - name: Build Play bundle (.aab)
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+        run: |
+          [ -z "$SIGNING_STORE_PASSWORD" ] && unset SIGNING_STORE_PASSWORD
+          rm -f app/google-services.json
+          ./gradlew bundlePlayRelease --stacktrace
+          cp app/build/outputs/bundle/playRelease/app-play-release.aab "Planote-$VERSION_NAME-play.aab"
 
       - name: Upload APK (artifact)
         uses: actions/upload-artifact@v4
         with:
           name: SmartScheduler-${{ env.VERSION_NAME }}
-          path: SmartScheduler-*.apk
+          path: |
+            SmartScheduler-*.apk
+            Planote-*.aab
           if-no-files-found: error
 
       # ข้อความ commit (ไม่รวมบรรทัด Co-Authored-By ฯลฯ) = "มีอะไรใหม่" ที่แสดงในแอป
@@ -103,5 +116,7 @@ jobs:
           tag_name: build-${{ env.VERSION_CODE }}
           name: SmartScheduler ${{ env.VERSION_NAME }}
           body: ${{ env.NOTES }}
-          files: SmartScheduler-*.apk
+          files: |
+            SmartScheduler-*.apk
+            Planote-*.aab
           make_latest: true

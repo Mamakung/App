@@ -65,7 +65,8 @@ object DateIcon {
         val want = desired(context)
         if (current == want) return
         val pm = context.packageManager
-        fun cn(name: String) = ComponentName(context.packageName, "${context.packageName}.$name")
+        // ชื่อ alias ใน manifest ขึ้นกับ namespace (com.example.smartscheduler) ไม่ใช่ applicationId ของแต่ละร้าน
+        fun cn(name: String) = ComponentName(context.packageName, "com.example.smartscheduler.$name")
         // เปิดอันใหม่ก่อน แล้วค่อยปิดอันเก่า (กันช่วงที่ไม่มีไอคอนเลย)
         pm.setComponentEnabledSetting(cn(want), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
         pm.setComponentEnabledSetting(
