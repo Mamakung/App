@@ -103,39 +103,9 @@ class PdfReaderViewModel @Inject constructor(
     // ---------- รอยขีดเขียน (เก็บแยกไว้ที่ notes/<id>/marks.json ไม่แก้ไฟล์ต้นฉบับ และติดไปกับไฟล์สำรอง) ----------
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
     private val marksFile get() = java.io.File(repo.noteDir(id), "marks.json")
-    private val _marks = MutableStateFlow(PdfMarks())
-    val marks: StateFlow<PdfMarks> = _marks.asStateFlow()
-    private val undoStack = ArrayDeque<PdfMarks>()
-    private val redoStack = ArrayDeque<PdfMarks>()
-    private val _canUndo = MutableStateFlow(false)
-    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
-    private val _canRedo = MutableStateFlow(false)
-    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
-    private var pending: PdfMarks? = null
-
-    private fun stacksChanged() { _canUndo.value = undoStack.isNotEmpty(); _canRedo.value = redoStack.isNotEmpty() }
-    private fun push(old: PdfMarks) {
-        undoStack.addLast(old); if (undoStack.size > 200) undoStack.removeFirst()
-        redoStack.clear(); stacksChanged()
-    }
-    /** เปลี่ยนแล้วจบในครั้งเดียว (เส้นใหม่ ข้อความใหม่) */
-    fun commit(m: PdfMarks) { if (m == _marks.value) return; push(_marks.value); _marks.value = m; scheduleSave() }
-    /** เปลี่ยนต่อเนื่อง (ลบ/ลากย้าย): เริ่ม → อัปเดตหลายครั้ง → จบ = ย้อนกลับได้ทีเดียว */
-    fun beginChange() { pending = _marks.value }
-    fun setLive(m: PdfMarks) { _marks.value = m }
-    fun endChange() {
-        val old = pending ?: return
-        pending = null
-        if (old != _marks.value) { push(old); scheduleSave() }
-    }
-    fun undo() {
-        val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.addLast(_marks.value); _marks.value = prev; stacksChanged(); scheduleSave()
-    }
-    fun redo() {
-        val next = redoStack.removeLastOrNull() ?: return
-        undoStack.addLast(_marks.value); _marks.value = next; stacksChanged(); scheduleSave()
-    }
+    /** ประวัติรอยขีดเขียน (ย้อนกลับ/ทำซ้ำ) */
+    val history = MarkHistory { scheduleSave() }
+    val marks: StateFlow<PdfMarks> get() = history.marks
     private var marksJob: Job? = null
     private fun scheduleSave() {
         marksJob?.cancel()
@@ -143,7 +113,7 @@ class PdfReaderViewModel @Inject constructor(
     }
     private fun saveMarksNow() {
         runCatching {
-            val m = _marks.value
+            val m = history.marks.value
             val f = marksFile
             if (m.isEmpty()) { f.delete(); return }
             f.parentFile?.mkdirs()
@@ -167,11 +137,11 @@ class PdfReaderViewModel @Inject constructor(
     /** เขียนไฟล์ PDF: ต้นฉบับ = คัดลอก, พร้อมรอย = วาดแต่ละหน้าเป็นภาพแล้ววาดรอยทับ */
     private suspend fun writePdf(out: java.io.OutputStream, withMarks: Boolean) {
         val path = _note.value?.filePath ?: error("no file")
-        if (!withMarks || _marks.value.isEmpty()) {
+        if (!withMarks || history.marks.value.isEmpty()) {
             repo.fileOf(path).inputStream().use { it.copyTo(out) }
             return
         }
-        val marks = _marks.value
+        val marks = history.marks.value
         val doc = android.graphics.pdf.PdfDocument()
         try {
             val count = lock.withLock { renderer?.pageCount ?: 0 }
@@ -244,7 +214,7 @@ class PdfReaderViewModel @Inject constructor(
             _note.value = n
             runCatching {
                 val f = marksFile
-                if (f.exists()) _marks.value = json.decodeFromString(PdfMarks.serializer(), f.readText())
+                if (f.exists()) history.reset(json.decodeFromString(PdfMarks.serializer(), f.readText()))
             }
             val path = n?.filePath
             if (path == null) { _error.value = true; return@launch }

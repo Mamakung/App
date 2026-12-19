@@ -24,6 +24,8 @@ sealed class NoteBlock {
     data class Text(override val id: String, val text: String) : NoteBlock()
     data class Image(override val id: String, val path: String) : NoteBlock()
     data class Attachment(override val id: String, val path: String, val name: String, val size: Long) : NoteBlock()
+    /** ลายมือ/ภาพวาด: เส้นเก็บเป็น JSON ที่ [path] */
+    data class Drawing(override val id: String, val path: String) : NoteBlock()
 }
 
 object NoteDoc {
@@ -46,6 +48,7 @@ object NoteDoc {
                 when (o.optString("t")) {
                     "img" -> out += NoteBlock.Image(newId(), o.getString("p"))
                     "file" -> out += NoteBlock.Attachment(newId(), o.getString("p"), o.optString("n"), o.optLong("s"))
+                    "draw" -> out += NoteBlock.Drawing(newId(), o.getString("p"))
                     else -> out += NoteBlock.Text(newId(), o.optString("x"))
                 }
             }
@@ -61,6 +64,7 @@ object NoteDoc {
                     is NoteBlock.Text -> JSONObject().put("t", "text").put("x", b.text)
                     is NoteBlock.Image -> JSONObject().put("t", "img").put("p", b.path)
                     is NoteBlock.Attachment -> JSONObject().put("t", "file").put("p", b.path).put("n", b.name).put("s", b.size)
+                    is NoteBlock.Drawing -> JSONObject().put("t", "draw").put("p", b.path)
                 }
             )
         }

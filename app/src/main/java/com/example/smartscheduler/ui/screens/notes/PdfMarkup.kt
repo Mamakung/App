@@ -178,6 +178,45 @@ object MarkPainter {
     }
 }
 
+/** ประวัติการแก้ (ย้อนกลับ/ทำซ้ำ) ใช้ร่วมกันทั้ง PDF และกระดานวาดในโน้ต — [onChange] เรียกทุกครั้งที่ต้องบันทึก */
+class MarkHistory(initial: PdfMarks = PdfMarks(), private val onChange: (PdfMarks) -> Unit) {
+    private val _marks = kotlinx.coroutines.flow.MutableStateFlow(initial)
+    val marks: kotlinx.coroutines.flow.StateFlow<PdfMarks> = _marks
+    private val undoStack = ArrayDeque<PdfMarks>()
+    private val redoStack = ArrayDeque<PdfMarks>()
+    private val _canUndo = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val canUndo: kotlinx.coroutines.flow.StateFlow<Boolean> = _canUndo
+    private val _canRedo = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val canRedo: kotlinx.coroutines.flow.StateFlow<Boolean> = _canRedo
+    private var pending: PdfMarks? = null
+
+    private fun stacksChanged() { _canUndo.value = undoStack.isNotEmpty(); _canRedo.value = redoStack.isNotEmpty() }
+    private fun push(old: PdfMarks) {
+        undoStack.addLast(old); if (undoStack.size > 200) undoStack.removeFirst()
+        redoStack.clear(); stacksChanged()
+    }
+    /** โหลดของเดิม (ล้างประวัติ ไม่บันทึก) */
+    fun reset(m: PdfMarks) { _marks.value = m; undoStack.clear(); redoStack.clear(); stacksChanged() }
+    /** เปลี่ยนแล้วจบในครั้งเดียว (เส้นใหม่ ข้อความใหม่) */
+    fun commit(m: PdfMarks) { if (m == _marks.value) return; push(_marks.value); _marks.value = m; onChange(m) }
+    /** เปลี่ยนต่อเนื่อง (ลบ/ลากย้าย): เริ่ม → อัปเดตหลายครั้ง → จบ = ย้อนกลับได้ทีเดียว */
+    fun beginChange() { pending = _marks.value }
+    fun setLive(m: PdfMarks) { _marks.value = m }
+    fun endChange() {
+        val old = pending ?: return
+        pending = null
+        if (old != _marks.value) { push(old); onChange(_marks.value) }
+    }
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        redoStack.addLast(_marks.value); _marks.value = prev; stacksChanged(); onChange(prev)
+    }
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.addLast(_marks.value); _marks.value = next; stacksChanged(); onChange(next)
+    }
+}
+
 /** ชั้นรอยขีดเขียนวางทับหน้า PDF (โหมดอ่าน) */
 @Composable
 fun MarksOverlay(marks: PdfMarks, page: Int, modifier: Modifier = Modifier, live: MarkStroke? = null) {
@@ -191,10 +230,7 @@ fun MarksOverlay(marks: PdfMarks, page: Int, modifier: Modifier = Modifier, live
 
 private data class TextEdit(val existing: MarkText?, val page: Int, val x: Float, val y: Float, val sticky: Boolean)
 
-/**
- * โหมดขีดเขียนทีละหน้า: ปากกา / ไฮไลต์ / ยางลบ / ข้อความ / โน้ต + ย้อนกลับ/ทำซ้ำ
- * ลากนิ้วเดียวเพื่อเขียน (สองนิ้ว = ยกเลิกเส้นที่กำลังลาก)
- */
+/** โหมดขีดเขียนของ PDF */
 @Composable
 fun PdfMarkupEditor(
     vm: PdfReaderViewModel,
@@ -202,14 +238,41 @@ fun PdfMarkupEditor(
     filter: ColorFilter?,
     onDone: (page: Int) -> Unit
 ) {
-    val c = AppTheme.colors
     val ratios by vm.ratios.collectAsState()
+    MarkEditor(
+        history = vm.history,
+        pages = ratios?.size ?: 0,
+        startPage = startPage,
+        ratioOf = { ratios?.getOrNull(it) ?: 1.4f },
+        defaultTool = MarkTool.HIGHLIGHT,
+        onDone = onDone
+    ) { page, widthPx ->
+        PageImage(vm, page, ratios?.getOrNull(page) ?: 1.4f, (widthPx * 1.5f).toInt(), filter, marks = null)
+    }
+}
+
+/**
+ * หน้าขีดเขียน (ใช้ทั้ง PDF และกระดานวาดในโน้ต): ปากกา / ไฮไลต์ / ยางลบ / ข้อความ / โน้ต + ย้อนกลับ/ทำซ้ำ
+ * ลากนิ้วเดียวเพื่อเขียน (สองนิ้ว = ยกเลิกเส้นที่กำลังลาก)
+ */
+@Composable
+fun MarkEditor(
+    history: MarkHistory,
+    pages: Int,
+    startPage: Int,
+    ratioOf: (Int) -> Float,
+    defaultTool: MarkTool,
+    onDone: (page: Int) -> Unit,
+    extraTop: @Composable RowScope.() -> Unit = {},
+    pageContent: @Composable BoxScope.(page: Int, widthPx: Int) -> Unit
+) {
+    val c = AppTheme.colors
+    val vm = history
     val marks by vm.marks.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
-    val pages = ratios?.size ?: 0
     var page by remember { mutableIntStateOf(startPage.coerceIn(0, (pages - 1).coerceAtLeast(0))) }
-    var tool by remember { mutableStateOf(MarkTool.HIGHLIGHT) }
+    var tool by remember { mutableStateOf(defaultTool) }
     // จำสีและขนาดแยกตามเครื่องมือ
     val colorOf = remember { mutableStateMapOf(MarkTool.PEN to MarkColors[5], MarkTool.HIGHLIGHT to MarkColors[0], MarkTool.TEXT to MarkColors[4], MarkTool.NOTE to MarkColors[0]) }
     val sizeOf = remember { mutableStateMapOf(MarkTool.PEN to 0.3f, MarkTool.HIGHLIGHT to 0.4f, MarkTool.ERASER to 0.4f, MarkTool.TEXT to 0.35f, MarkTool.NOTE to 0.3f) }
@@ -233,10 +296,13 @@ fun PdfMarkupEditor(
             IconButton(onClick = vm::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "ย้อนกลับ") }
             IconButton(onClick = vm::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "ทำซ้ำ") }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { if (page > 0) page-- }, enabled = page > 0) { Icon(Icons.Filled.ChevronLeft, contentDescription = "หน้าก่อน") }
-            Text("หน้า ${page + 1} / $pages", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            IconButton(onClick = { if (page < pages - 1) page++ }, enabled = page < pages - 1) { Icon(Icons.Filled.ChevronRight, contentDescription = "หน้าถัดไป") }
-            Spacer(Modifier.weight(1f))
+            if (pages > 1) {
+                IconButton(onClick = { if (page > 0) page-- }, enabled = page > 0) { Icon(Icons.Filled.ChevronLeft, contentDescription = "หน้าก่อน") }
+                Text("หน้า ${page + 1} / $pages", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = { if (page < pages - 1) page++ }, enabled = page < pages - 1) { Icon(Icons.Filled.ChevronRight, contentDescription = "หน้าถัดไป") }
+                Spacer(Modifier.weight(1f))
+            }
+            extraTop()
             Button(
                 onClick = { onDone(page) },
                 colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.surface),
@@ -250,13 +316,13 @@ fun PdfMarkupEditor(
 
         // หน้า PDF + ชั้นวาด
         Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp), contentAlignment = Alignment.Center) {
-            val ratio = ratios?.getOrNull(page) ?: 1.4f
+            val ratio = ratioOf(page)
             var widthPx by remember { mutableIntStateOf(0) }
             Box(
                 Modifier.aspectRatio(1f / ratio.coerceAtLeast(0.05f), matchHeightConstraintsFirst = true)
                     .onSizeChanged { widthPx = it.width }
             ) {
-                PageImage(vm, page, ratio, (widthPx * 1.5f).toInt(), filter, marks = null)
+                pageContent(page, widthPx)
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(Unit) {
                         awaitEachGesture {
@@ -412,7 +478,7 @@ fun PdfMarkupEditor(
             }
             Text(
                 when (tool) {
-                    MarkTool.PEN, MarkTool.HIGHLIGHT -> "ลากนิ้วเดียวเพื่อเขียน · ปุ่ม < > เปลี่ยนหน้า"
+                    MarkTool.PEN, MarkTool.HIGHLIGHT -> if (pages > 1) "ลากนิ้วเดียวเพื่อเขียน · ปุ่ม < > เปลี่ยนหน้า" else "ลากนิ้วเดียวเพื่อเขียนหรือวาด"
                     MarkTool.ERASER -> "ลากผ่านเส้นหรือข้อความเพื่อลบ · ลบพลาดกดย้อนกลับได้"
                     MarkTool.TEXT -> "แตะบนหน้าเพื่อพิมพ์ · แตะข้อความเดิมเพื่อแก้ · ลากเพื่อย้าย"
                     MarkTool.NOTE -> "แตะบนหน้าเพื่อแปะโน้ต · แตะโน้ตเดิมเพื่อแก้ · ลากเพื่อย้าย"

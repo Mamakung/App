@@ -112,6 +112,54 @@ class NoteEditorViewModel @Inject constructor(
         val n = _note.value ?: return@launch
         val (path, name, size) = repo.copyIn(n.noteId, uri) ?: run { onFail(); return@launch }
         val media = if (image) NoteBlock.Image(NoteDoc.newId(), path) else NoteBlock.Attachment(NoteDoc.newId(), path, name, size)
+        place(media, atId, cursor)
+    }
+
+    // ---------- ลายมือ/ภาพวาด ----------
+    private val drawJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val _drawings = MutableStateFlow<Map<String, DrawingData>>(emptyMap())
+    val drawings: StateFlow<Map<String, DrawingData>> = _drawings.asStateFlow()
+    private val drawJobs = HashMap<String, Job>()
+
+    /** เพิ่มกระดานวาดเปล่าตรงเคอร์เซอร์ คืนบล็อกใหม่ (null = ยังโหลดบันทึกไม่เสร็จ) */
+    fun insertDrawing(atId: String?, cursor: Int): NoteBlock.Drawing? {
+        val n = _note.value ?: return null
+        val b = NoteBlock.Drawing(NoteDoc.newId(), "notes/${n.noteId}/${NoteDoc.newId()}.draw.json")
+        _drawings.value = _drawings.value + (b.path to DrawingData())
+        place(b, atId, cursor)
+        return b
+    }
+
+    fun loadDrawing(path: String) {
+        if (path in _drawings.value) return
+        viewModelScope.launch {
+            val d = withContext(Dispatchers.IO) {
+                runCatching { drawJson.decodeFromString(DrawingData.serializer(), repo.fileOf(path).readText()) }.getOrDefault(DrawingData())
+            }
+            _drawings.value = _drawings.value + (path to d)
+        }
+    }
+
+    /** บันทึกกระดานวาด ([now] = เขียนไฟล์ทันที เช่นตอนกดเสร็จ) */
+    @OptIn(DelicateCoroutinesApi::class)
+    fun saveDrawing(path: String, d: DrawingData, now: Boolean = false) {
+        _drawings.value = _drawings.value + (path to d)
+        drawJobs.remove(path)?.cancel()
+        val write: suspend () -> Unit = {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = repo.fileOf(path)
+                    f.parentFile?.mkdirs()
+                    f.writeText(drawJson.encodeToString(DrawingData.serializer(), d))
+                }
+            }
+        }
+        if (now) GlobalScope.launch(NonCancellable) { write() }
+        else drawJobs[path] = viewModelScope.launch { delay(500); write() }
+        scheduleSave()
+    }
+
+    private fun place(media: NoteBlock, atId: String?, cursor: Int) {
         val list = _blocks.value.toMutableList()
         val idx = list.indexOfFirst { it.id == atId }.takeIf { it >= 0 } ?: list.lastIndex
         val target = list[idx]
@@ -129,7 +177,8 @@ class NoteEditorViewModel @Inject constructor(
 
     fun removeMedia(id: String) {
         val b = _blocks.value.firstOrNull { it.id == id } ?: return
-        val path = when (b) { is NoteBlock.Image -> b.path; is NoteBlock.Attachment -> b.path; else -> null }
+        val path = when (b) { is NoteBlock.Image -> b.path; is NoteBlock.Attachment -> b.path; is NoteBlock.Drawing -> b.path; else -> null }
+        if (b is NoteBlock.Drawing) { drawJobs.remove(b.path)?.cancel(); _drawings.value = _drawings.value - b.path }
         _blocks.value = NoteDoc.normalize(_blocks.value.filterNot { it.id == id })
         path?.let { repo.fileOf(it).delete() }
         scheduleSave()
@@ -294,6 +343,8 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     var moving by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<NoteBlock?>(null) }
+    var drawing by remember { mutableStateOf<NoteBlock.Drawing?>(null) }
+    val drawings by viewModel.drawings.collectAsState()
     val firstFocus = remember { FocusRequester() }
 
     fun leave() { viewModel.finish(); onBack() }
@@ -318,6 +369,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
         if (uri != null) { val (id, cur) = cursorAt(); viewModel.insert(uri, false, id, cur) { Toast.makeText(context, "แนบไฟล์ไม่ได้", Toast.LENGTH_SHORT).show() } }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(c.ground)) {
         // แถบบน
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -367,6 +419,10 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                             context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                         }.onFailure { Toast.makeText(context, "ไม่มีแอปที่เปิดไฟล์นี้ได้", Toast.LENGTH_SHORT).show() }
                     }, onRemove = { removing = b })
+                    is NoteBlock.Drawing -> {
+                        LaunchedEffect(b.path) { viewModel.loadDrawing(b.path) }
+                        DrawingBlock(drawings[b.path], onOpen = { drawing = b }, onRemove = { removing = b })
+                    }
                 }
             }
         }
@@ -382,10 +438,31 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                 ToolButton(Icons.Filled.FormatItalic, "ตัวเอียง") { edit { wrap(it, "_") } }
                 ToolButton(Icons.Filled.CheckBox, "รายการติ๊ก") { edit { togglePrefix(it, NoteDoc.CHECK) } }
                 ToolButton(Icons.AutoMirrored.Filled.FormatListBulleted, "รายการจุด") { edit { togglePrefix(it, NoteDoc.BULLET) } }
+                ToolButton(Icons.Filled.Draw, "เขียน/วาด") {
+                    val (id, cur) = cursorAt()
+                    viewModel.insertDrawing(id, cur)?.let { drawing = it }
+                }
                 ToolButton(Icons.Filled.Image, "แทรกรูป") { pickImage.launch("image/*") }
                 ToolButton(Icons.Filled.AttachFile, "แนบไฟล์") { pickFile.launch(arrayOf("*/*")) }
             }
         }
+    }
+
+    // กระดานเขียน/วาดเต็มจอ
+    drawing?.let { b ->
+        val d = drawings[b.path]
+        if (d != null) Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+            DrawingBoard(
+                initial = d,
+                onSave = { viewModel.saveDrawing(b.path, it) },
+                onDone = { fin ->
+                    drawing = null
+                    // ไม่ได้เขียนอะไร = เอากระดานออก
+                    if (fin.marks.isEmpty()) viewModel.removeMedia(b.id) else viewModel.saveDrawing(b.path, fin, now = true)
+                }
+            )
+        }
+    }
     }
 
     // บันทึกใหม่: โฟกัสที่ชื่อเลย
@@ -409,9 +486,9 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     }
     removing?.let { b ->
         ConfirmDeleteDialog(
-            title = if (b is NoteBlock.Image) "เอารูปออก" else "เอาไฟล์แนบออก",
-            message = "ไฟล์ที่เก็บไว้ในบันทึกจะถูกลบ (ไฟล์ต้นฉบับในโทรศัพท์ยังอยู่)",
-            confirmText = "เอาออก",
+            title = when (b) { is NoteBlock.Image -> "เอารูปออก"; is NoteBlock.Drawing -> "ลบลายมือ/ภาพวาด"; else -> "เอาไฟล์แนบออก" },
+            message = if (b is NoteBlock.Drawing) "ลบแล้วย้อนกลับไม่ได้" else "ไฟล์ที่เก็บไว้ในบันทึกจะถูกลบ (ไฟล์ต้นฉบับในโทรศัพท์ยังอยู่)",
+            confirmText = if (b is NoteBlock.Drawing) "ลบ" else "เอาออก",
             onConfirm = { viewModel.removeMedia(b.id); removing = null },
             onDismiss = { removing = null }
         )
