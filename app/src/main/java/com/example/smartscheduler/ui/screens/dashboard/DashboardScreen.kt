@@ -949,9 +949,11 @@ private fun MonthCell(
 ) {
     val c = AppTheme.colors
     val look = LocalAppearance.current
-    // ไอคอนใต้วันที่: ไอคอนเดียวกันรวมเป็นกอง แต่ละชั้นคือหนึ่งสี เรียงตามเวลา
+    // ไอคอนใต้วันที่: ไอคอนเดียวกันรวมเป็นกอง แต่ละชั้นคือหนึ่งสี เรียงตามเวลา (ไม่รวมไอคอนที่ผู้ใช้ซ่อน)
+    val hiddenIcons = rememberHiddenIcons()
     val marks = tasks.sortedBy { it.startMin }
         .map { it.iconVector() to it.accent() }
+        .filterNot { CalendarIcons.key(it.first) in hiddenIcons }
         .groupBy({ it.first }, { it.second })
         .map { (icon, colors) -> icon to colors.distinct() }
     val kindsUsed = kindOrder.filter { k -> tasks.any { it.kind == k.code } }

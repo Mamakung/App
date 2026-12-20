@@ -155,6 +155,7 @@ data class DayMark(val icon: ImageVector, val colors: List<Int>)
 /** อ่านข้อมูลให้วิดเจ็ต (ใช้ทั้งตัววิดเจ็ตและหน้าเลือกสี) */
 @Singleton
 class WidgetData @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: Context,
     private val scheduleDao: ScheduleDao,
     private val categoryDao: CategoryDao,
     private val currentUser: CurrentUser
@@ -176,6 +177,7 @@ class WidgetData @Inject constructor(
         val uid = currentUser.uid
         val days = scheduleDao.observeRange(uid, from.toEpochDay(), to.toEpochDay()).first()
         val cats = categoryDao.observe(uid).first().associateBy { it.categoryId }
+        val hidden = com.example.smartscheduler.ui.components.CalendarIcons.hidden(appContext)
         return days.associate { d ->
             LocalDate.ofEpochDay(d.day.dateEpochDay) to d.tasks
                 .sortedWith(compareBy({ it.startHour }, { it.startMinute }))
@@ -186,6 +188,7 @@ class WidgetData @Inject constructor(
                     val color = TaskPalette.resolve(t.color ?: cat?.color, dark)?.first?.toArgb() ?: kindColor(kind, dark)
                     icon to color
                 }
+                .filterNot { com.example.smartscheduler.ui.components.CalendarIcons.key(it.first) in hidden }
         }
     }
 }

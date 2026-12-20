@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.ui.semantics.Role
@@ -107,7 +108,40 @@ object TaskIcons {
         Item("alarm", "เตือน", Icons.Filled.Alarm),
         Item("flag", "เป้าหมาย", Icons.Filled.Flag),
         Item("star", "สำคัญ", Icons.Filled.Star),
-        Item("heart", "ครอบครัว/คนรัก", Icons.Filled.Favorite)
+        Item("heart", "ครอบครัว/คนรัก", Icons.Filled.Favorite),
+        // ชุดเพิ่มเติม
+        Item("homework", "การบ้าน", Icons.Filled.EditNote),
+        Item("exam", "สอบ", Icons.Filled.Quiz),
+        Item("code", "เขียนโค้ด", Icons.Filled.Code),
+        Item("doc", "เอกสาร", Icons.Filled.Description),
+        Item("mail", "อีเมล", Icons.Filled.Mail),
+        Item("video", "ประชุมออนไลน์", Icons.Filled.Videocam),
+        Item("trophy", "แข่งขัน", Icons.Filled.EmojiEvents),
+        Item("cake", "วันเกิด", Icons.Filled.Cake),
+        Item("party", "ปาร์ตี้", Icons.Filled.Celebration),
+        Item("gift", "ของขวัญ", Icons.Filled.CardGiftcard),
+        Item("temple", "ทำบุญ/วัด", Icons.Filled.TempleBuddhist),
+        Item("pill", "กินยา", Icons.Filled.Medication),
+        Item("water", "ดื่มน้ำ", Icons.Filled.WaterDrop),
+        Item("spa", "ผ่อนคลาย", Icons.Filled.Spa),
+        Item("swim", "ว่ายน้ำ", Icons.Filled.Pool),
+        Item("bike", "ปั่นจักรยาน", Icons.AutoMirrored.Filled.DirectionsBike),
+        Item("hike", "เดินป่า", Icons.Filled.Hiking),
+        Item("basketball", "บาสเกตบอล", Icons.Filled.SportsBasketball),
+        Item("camera", "ถ่ายรูป", Icons.Filled.PhotoCamera),
+        Item("mic", "ร้องเพลง/อัดเสียง", Icons.Filled.Mic),
+        Item("headphones", "ฟังเพลง", Icons.Filled.Headphones),
+        Item("plane", "เที่ยว/บิน", Icons.Filled.Flight),
+        Item("beach", "ทะเล", Icons.Filled.BeachAccess),
+        Item("train", "รถไฟ", Icons.Filled.Train),
+        Item("moto", "มอเตอร์ไซค์", Icons.Filled.TwoWheeler),
+        Item("fuel", "เติมน้ำมัน", Icons.Filled.LocalGasStation),
+        Item("laundry", "ซักผ้า", Icons.Filled.LocalLaundryService),
+        Item("cook", "ทำอาหาร", Icons.Filled.SoupKitchen),
+        Item("plant", "รดน้ำต้นไม้", Icons.Filled.LocalFlorist),
+        Item("savings", "ออมเงิน", Icons.Filled.Savings),
+        Item("baby", "ดูแลเด็ก", Icons.Filled.ChildCare),
+        Item("elder", "ดูแลผู้สูงอายุ", Icons.Filled.Elderly)
     )
 
     fun find(key: String?): Item? = key?.let { k -> all.firstOrNull { it.key == k } }

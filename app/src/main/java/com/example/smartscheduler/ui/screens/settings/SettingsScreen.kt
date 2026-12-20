@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
@@ -147,6 +148,17 @@ fun SettingsScreen(
                     else "${categories.size} หมวด · " + categories.take(3).joinToString(" ") { it.name },
                     onClick = onOpenCategories
                 )
+                HorizontalDivider(color = c.line)
+                val iconsVm: CalendarIconsViewModel = hiltViewModel()
+                val hiddenIcons = rememberHiddenIcons()
+                var iconsSheet by remember { mutableStateOf(false) }
+                SettingsRow(
+                    icon = Icons.Filled.CalendarMonth,
+                    title = "ไอคอนในปฏิทิน",
+                    subtitle = if (hiddenIcons.isEmpty()) "โชว์ทุกไอคอน · เลือกซ่อนบางไอคอนได้" else "ซ่อนอยู่ ${hiddenIcons.size} ไอคอน · ปฏิทินเดือนและวิดเจ็ต",
+                    onClick = { iconsSheet = true }
+                )
+                if (iconsSheet) CalendarIconsSheet(iconsVm) { iconsSheet = false }
                 HorizontalDivider(color = c.line)
                 SettingsRow(
                     icon = Icons.Filled.Backup,
