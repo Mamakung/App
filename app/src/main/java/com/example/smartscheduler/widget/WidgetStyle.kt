@@ -187,9 +187,10 @@ class WidgetData @Inject constructor(
                     val cat = t.categoryId?.let { cats[it] }
                     val icon = (TaskIcons.find(t.icon) ?: TaskIcons.find(cat?.icon))?.vector ?: kind.icon()
                     val color = TaskPalette.resolve(t.color ?: cat?.color, dark)?.first?.toArgb() ?: kindColor(kind, dark)
-                    icon to color
+                    Triple(icon, color, t.title)
                 }
-                .filterNot { com.example.smartscheduler.ui.components.CalendarIcons.key(it.first).let { k -> k in hidden || k in perDay[d.day.dateEpochDay].orEmpty() } }
+                .filterNot { (v, _, title) -> com.example.smartscheduler.ui.components.CalendarIcons.hides(hidden, perDay[d.day.dateEpochDay].orEmpty(), title, com.example.smartscheduler.ui.components.CalendarIcons.key(v)) }
+                .map { it.first to it.second }
         }
     }
 }

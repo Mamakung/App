@@ -106,9 +106,12 @@ object CalendarIcons {
         runCatching { Widgets.refreshAll(context) }
     }
 
-    /** ไอคอนนี้ซ่อนอยู่ในวันนั้นไหม (ซ่อนทุกวัน หรือซ่อนเฉพาะวันนั้น) */
-    fun isHidden(context: Context, epochDay: Long, key: String): Boolean =
-        key in hidden(context) || key in dayHidden(context)[epochDay].orEmpty()
+    /** รหัสกิจกรรม (ชื่อ + ไอคอน) ใช้ซ่อนทีละกิจกรรมในบางวัน */
+    fun activityKey(title: String, iconKey: String) = "a:" + title.trim() + "|" + iconKey
+
+    /** กิจกรรมนี้ต้องซ่อนไอคอนไหม: ซ่อนไอคอนทุกวัน / ซ่อนไอคอนนี้วันนั้น / ซ่อนกิจกรรมนี้วันนั้น */
+    fun hides(global: Set<String>, day: Set<String>, title: String, iconKey: String): Boolean =
+        iconKey in global || iconKey in day || activityKey(title, iconKey) in day
 
     /** ไอคอนทั้งหมดที่เลือกได้: ไอคอนในคลัง + ไอคอนของประเภทพื้นฐาน (ไม่ซ้ำ) */
     fun catalog(): List<Pair<String, Pair<String, ImageVector>>> {
@@ -144,17 +147,19 @@ fun DayIconsSheet(
     val global = rememberHiddenIcons()
     val perDay = rememberDayHiddenIcons()
     val catalog = remember { CalendarIcons.catalog().toMap() }
-    // ไอคอนที่มีในช่วงนี้ → (ไอคอน, ชื่อ, วันที่มีไอคอนนี้)
-    data class Entry(val key: String, val icon: ImageVector, val label: String, val days: Set<Long>)
+    // แยกตามกิจกรรม (ชื่อ + ไอคอน) → วันที่มีกิจกรรมนี้
+    data class Entry(val key: String, val iconKey: String, val icon: ImageVector, val tint: androidx.compose.ui.graphics.Color, val label: String, val days: Set<Long>)
     val entries = buildList {
-        val map = LinkedHashMap<String, Triple<ImageVector, String, MutableSet<Long>>>()
-        items.orEmpty().sortedBy { it.second.startMin }.forEach { (d, t) ->
+        val map = LinkedHashMap<String, Entry>()
+        items.orEmpty().sortedWith(compareBy({ it.second.startMin }, { it.second.title })).forEach { (d, t) ->
             val v = t.iconVector()
-            val k = CalendarIcons.key(v)
-            val e = map.getOrPut(k) { Triple(v, catalog[k]?.first ?: t.categoryLabel(), mutableSetOf()) }
-            e.third += d.toEpochDay()
+            val ik = CalendarIcons.key(v)
+            val label = t.title.trim().ifEmpty { catalog[ik]?.first ?: t.categoryLabel() }
+            val k = CalendarIcons.activityKey(t.title, ik)
+            val old = map[k]
+            map[k] = old?.copy(days = old.days + d.toEpochDay()) ?: Entry(k, ik, v, t.accent(), label, setOf(d.toEpochDay()))
         }
-        map.forEach { (k, v) -> add(Entry(k, v.first, v.second, v.third)) }
+        addAll(map.values)
     }
     val allDays = days.map { it.toEpochDay() }
 
@@ -170,11 +175,11 @@ fun DayIconsSheet(
                 Column {
                     Text("ไอคอนที่โชว์ · $rangeText", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "แตะเพื่อซ่อนหรือโชว์ เฉพาะ ${days.size} วันที่เลือก วันอื่นไม่เปลี่ยน · กิจกรรมไม่หาย",
+                        "แยกตามกิจกรรม · แตะเพื่อซ่อนหรือโชว์ไอคอน เฉพาะ ${days.size} วันที่เลือก วันอื่นไม่เปลี่ยน · กิจกรรมไม่หาย",
                         style = MaterialTheme.typography.bodySmall, color = c.muted
                     )
                     if (entries.isNotEmpty()) Row(Modifier.padding(top = 8.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { CalendarIcons.setOnDays(ctx, allDays, entries.map { it.key }, hide = false) }) { Text("โชว์ทั้งหมด") }
+                        OutlinedButton(onClick = { CalendarIcons.setOnDays(ctx, allDays, entries.flatMap { listOf(it.key, it.iconKey) }, hide = false) }) { Text("โชว์ทั้งหมด") }
                         OutlinedButton(onClick = { CalendarIcons.setOnDays(ctx, allDays, entries.map { it.key }, hide = true) }) { Text("ซ่อนทั้งหมด") }
                     }
                 }
@@ -187,18 +192,22 @@ fun DayIconsSheet(
                     Text("วันที่เลือกยังไม่มีกิจกรรม", style = MaterialTheme.typography.bodyMedium, color = c.muted, modifier = Modifier.padding(vertical = 16.dp))
                 }
                 else -> items(entries, key = { it.key }) { e ->
-                    val everywhere = e.key in global
-                    val hiddenDays = e.days.count { e.key in perDay[it].orEmpty() }
+                    val everywhere = e.iconKey in global
+                    // ซ่อนแบบเดิม (ทั้งไอคอนในวันนั้น) ก็นับว่าซ่อน
+                    val hiddenDays = e.days.count { d -> perDay[d].orEmpty().let { e.key in it || e.iconKey in it } }
                     val hidden = everywhere || hiddenDays == e.days.size
                     IconToggle(
-                        e.icon, e.label, hidden,
+                        e.icon, e.label, hidden, tint = e.tint,
                         note = when {
                             everywhere -> "ซ่อนทุกวัน"
                             hiddenDays in 1 until e.days.size -> "ซ่อนบางวัน"
                             else -> null
                         },
                         enabled = !everywhere
-                    ) { CalendarIcons.setOnDays(ctx, e.days, listOf(e.key), hide = !hidden) }
+                    ) {
+                        // โชว์: เอาทั้งรหัสกิจกรรมและรหัสไอคอนแบบเดิมออก
+                        CalendarIcons.setOnDays(ctx, e.days, if (hidden) listOf(e.key, e.iconKey) else listOf(e.key), hide = !hidden)
+                    }
                 }
             }
             if (global.isNotEmpty() && entries.any { it.key in global }) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -290,7 +299,7 @@ fun CalendarIconsSheet(vm: CalendarIconsViewModel, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun IconToggle(icon: ImageVector, label: String, hidden: Boolean, note: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
+private fun IconToggle(icon: ImageVector, label: String, hidden: Boolean, note: String? = null, enabled: Boolean = true, tint: androidx.compose.ui.graphics.Color? = null, onClick: () -> Unit) {
     val c = AppTheme.colors
     Column(
         Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled, role = Role.Switch, onClick = onClick).padding(vertical = 6.dp)
@@ -300,10 +309,10 @@ private fun IconToggle(icon: ImageVector, label: String, hidden: Boolean, note: 
         Box(contentAlignment = Alignment.Center) {
             Box(
                 Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))
-                    .background(if (hidden) c.ground else c.ink)
+                    .background(if (hidden) c.ground else if (tint != null) tint.copy(alpha = 0.18f) else c.ink)
                     .border(1.dp, c.line, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
-            ) { Icon(icon, contentDescription = null, tint = if (hidden) c.muted else c.surface, modifier = Modifier.size(24.dp).alpha(if (hidden) 0.5f else 1f)) }
+            ) { Icon(icon, contentDescription = null, tint = if (hidden) c.muted else tint ?: c.surface, modifier = Modifier.size(24.dp).alpha(if (hidden) 0.5f else 1f)) }
             if (hidden) Box(
                 Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp).size(20.dp).clip(CircleShape).background(c.surface).border(1.dp, c.line, CircleShape),
                 contentAlignment = Alignment.Center
@@ -311,7 +320,7 @@ private fun IconToggle(icon: ImageVector, label: String, hidden: Boolean, note: 
         }
         Text(
             label, style = MaterialTheme.typography.labelSmall, color = if (hidden) c.muted else c.ink,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 3.dp)
+            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 3.dp)
         )
         if (note != null) Text(note, style = MaterialTheme.typography.labelSmall, color = c.muted, maxLines = 1)
     }

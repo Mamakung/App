@@ -960,8 +960,9 @@ private fun MonthCell(
     val hiddenIcons = rememberHiddenIcons()
     val hiddenToday = rememberDayHiddenIcons()[date.toEpochDay()].orEmpty()
     val marks = tasks.sortedBy { it.startMin }
-        .map { it.iconVector() to it.accent() }
-        .filterNot { CalendarIcons.key(it.first).let { k -> k in hiddenIcons || k in hiddenToday } }
+        .map { Triple(it.iconVector(), it.accent(), it.title) }
+        .filterNot { (v, _, title) -> CalendarIcons.hides(hiddenIcons, hiddenToday, title, CalendarIcons.key(v)) }
+        .map { it.first to it.second }
         .groupBy({ it.first }, { it.second })
         .map { (icon, colors) -> icon to colors.distinct() }
     val kindsUsed = kindOrder.filter { k -> tasks.any { it.kind == k.code } }
