@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +27,7 @@ import java.time.LocalDate
 
 /** ลากเลือกหลายวันแล้ว: จะเพิ่มหรือลบ */
 @Composable
-fun RangeActionDialog(days: Int, rangeText: String, onAdd: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+fun RangeActionDialog(days: Int, rangeText: String, onAdd: () -> Unit, onDelete: () -> Unit, onIcons: () -> Unit, onDismiss: () -> Unit) {
     val c = AppTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -36,6 +37,7 @@ fun RangeActionDialog(days: Int, rangeText: String, onAdd: () -> Unit, onDelete:
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(rangeText, style = MaterialTheme.typography.bodySmall, color = c.muted)
                 ActionChoice(Icons.Filled.Add, "เพิ่มกิจกรรม", "เพิ่มกิจกรรมเดียวกันให้ทุกวันที่เลือก", c.ink, onAdd)
+                ActionChoice(Icons.Filled.Visibility, "ไอคอนที่โชว์", "เลือกซ่อน/โชว์ไอคอน เฉพาะวันที่เลือก", c.ink, onIcons)
                 ActionChoice(Icons.Filled.DeleteSweep, "ลบกิจกรรม", "เลือกกิจกรรมที่จะลบออกจากวันที่เลือก", MaterialTheme.colorScheme.error, onDelete)
             }
         },

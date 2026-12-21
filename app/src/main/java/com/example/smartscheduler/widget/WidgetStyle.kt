@@ -178,6 +178,7 @@ class WidgetData @Inject constructor(
         val days = scheduleDao.observeRange(uid, from.toEpochDay(), to.toEpochDay()).first()
         val cats = categoryDao.observe(uid).first().associateBy { it.categoryId }
         val hidden = com.example.smartscheduler.ui.components.CalendarIcons.hidden(appContext)
+        val perDay = com.example.smartscheduler.ui.components.CalendarIcons.dayHidden(appContext)
         return days.associate { d ->
             LocalDate.ofEpochDay(d.day.dateEpochDay) to d.tasks
                 .sortedWith(compareBy({ it.startHour }, { it.startMinute }))
@@ -188,7 +189,7 @@ class WidgetData @Inject constructor(
                     val color = TaskPalette.resolve(t.color ?: cat?.color, dark)?.first?.toArgb() ?: kindColor(kind, dark)
                     icon to color
                 }
-                .filterNot { com.example.smartscheduler.ui.components.CalendarIcons.key(it.first) in hidden }
+                .filterNot { com.example.smartscheduler.ui.components.CalendarIcons.key(it.first).let { k -> k in hidden || k in perDay[d.day.dateEpochDay].orEmpty() } }
         }
     }
 }

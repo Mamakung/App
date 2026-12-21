@@ -319,6 +319,7 @@ fun DashboardScreen(
     var rangeEdit by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
     var rangeChoice by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
     var rangeDelete by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
+    var rangeIcons by remember { mutableStateOf<Pair<LocalDate, LocalDate>?>(null) }
     // รายวัน: ปัดครั้งแรกขึ้นป้าย 2 วินาที ปัดซ้ำทางเดิมในช่วงนั้นถึงเปลี่ยนวัน
     var swipeHint by remember { mutableStateOf(0) }
     var swipeHintKey by remember { mutableStateOf(0) }
@@ -491,8 +492,14 @@ fun DashboardScreen(
             rangeText = "${shortDay(a)} – ${shortDay(b)}",
             onAdd = { rangeChoice = null; rangeEdit = a to b },
             onDelete = { rangeChoice = null; viewModel.loadRangeTasks(a, b); rangeDelete = a to b },
+            onIcons = { rangeChoice = null; viewModel.loadRangeTasks(a, b); rangeIcons = a to b },
             onDismiss = { rangeChoice = null }
         )
+    }
+    rangeIcons?.let { (a, b) ->
+        val items by viewModel.rangeTasks.collectAsState()
+        val days = remember(a, b) { generateSequence(a) { it.plusDays(1) }.takeWhile { !it.isAfter(b) }.toList() }
+        DayIconsSheet("${shortDay(a)} – ${shortDay(b)}", days, items) { rangeIcons = null }
     }
     rangeDelete?.let { (a, b) ->
         val n = java.time.temporal.ChronoUnit.DAYS.between(a, b) + 1
@@ -951,9 +958,10 @@ private fun MonthCell(
     val look = LocalAppearance.current
     // ไอคอนใต้วันที่: ไอคอนเดียวกันรวมเป็นกอง แต่ละชั้นคือหนึ่งสี เรียงตามเวลา (ไม่รวมไอคอนที่ผู้ใช้ซ่อน)
     val hiddenIcons = rememberHiddenIcons()
+    val hiddenToday = rememberDayHiddenIcons()[date.toEpochDay()].orEmpty()
     val marks = tasks.sortedBy { it.startMin }
         .map { it.iconVector() to it.accent() }
-        .filterNot { CalendarIcons.key(it.first) in hiddenIcons }
+        .filterNot { CalendarIcons.key(it.first).let { k -> k in hiddenIcons || k in hiddenToday } }
         .groupBy({ it.first }, { it.second })
         .map { (icon, colors) -> icon to colors.distinct() }
     val kindsUsed = kindOrder.filter { k -> tasks.any { it.kind == k.code } }
