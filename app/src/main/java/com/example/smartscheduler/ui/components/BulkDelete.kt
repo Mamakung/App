@@ -32,11 +32,11 @@ fun RangeActionDialog(days: Int, rangeText: String, onAdd: () -> Unit, onDelete:
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.surface,
-        title = { Text("เลือก $days วัน") },
+        title = { Text(if (days == 1) rangeText else "เลือก $days วัน") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(rangeText, style = MaterialTheme.typography.bodySmall, color = c.muted)
-                ActionChoice(Icons.Filled.Add, "เพิ่มกิจกรรม", "เพิ่มกิจกรรมเดียวกันให้ทุกวันที่เลือก", c.ink, onAdd)
+                if (days > 1) Text(rangeText, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                ActionChoice(Icons.Filled.Add, "เพิ่มกิจกรรม", if (days == 1) "เพิ่มกิจกรรมในวันที่เลือก" else "เพิ่มกิจกรรมเดียวกันให้ทุกวันที่เลือก", c.ink, onAdd)
                 ActionChoice(Icons.Filled.Visibility, "ไอคอนที่โชว์", "เลือกซ่อน/โชว์ไอคอน เฉพาะวันที่เลือก", c.ink, onIcons)
                 ActionChoice(Icons.Filled.DeleteSweep, "ลบกิจกรรม", "เลือกกิจกรรมที่จะลบออกจากวันที่เลือก", MaterialTheme.colorScheme.error, onDelete)
             }

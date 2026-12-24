@@ -373,7 +373,7 @@ fun DashboardScreen(
                         selected = state.date,
                         days = state.range,
                         onTap = viewModel::openDay,
-                        onAddDay = { d -> viewModel.select(d); editing = DashEdit(null, d) },
+                        onHoldDay = { d -> viewModel.select(d); rangeChoice = d to d },
                         onAddRange = { a, b -> rangeChoice = a to b },
                         onShiftMonth = viewModel::step
                     )
@@ -489,8 +489,9 @@ fun DashboardScreen(
         val n = java.time.temporal.ChronoUnit.DAYS.between(a, b) + 1
         RangeActionDialog(
             days = n.toInt(),
-            rangeText = "${shortDay(a)} – ${shortDay(b)}",
-            onAdd = { rangeChoice = null; rangeEdit = a to b },
+            rangeText = if (a == b) shortDay(a) else "${shortDay(a)} – ${shortDay(b)}",
+            // วันเดียว: เปิดหน้าเพิ่มกิจกรรมของวันนั้นแบบปกติ
+            onAdd = { rangeChoice = null; if (a == b) editing = DashEdit(null, a) else rangeEdit = a to b },
             onDelete = { rangeChoice = null; viewModel.loadRangeTasks(a, b); rangeDelete = a to b },
             onIcons = { rangeChoice = null; viewModel.loadRangeTasks(a, b); rangeIcons = a to b },
             onDismiss = { rangeChoice = null }
@@ -499,7 +500,7 @@ fun DashboardScreen(
     rangeIcons?.let { (a, b) ->
         val items by viewModel.rangeTasks.collectAsState()
         val days = remember(a, b) { generateSequence(a) { it.plusDays(1) }.takeWhile { !it.isAfter(b) }.toList() }
-        DayIconsSheet("${shortDay(a)} – ${shortDay(b)}", days, items) { rangeIcons = null }
+        DayIconsSheet(if (a == b) shortDay(a) else "${shortDay(a)} – ${shortDay(b)}", days, items) { rangeIcons = null }
     }
     rangeDelete?.let { (a, b) ->
         val n = java.time.temporal.ChronoUnit.DAYS.between(a, b) + 1
@@ -744,7 +745,7 @@ private fun MonthGrid(
     selected: LocalDate,
     days: Map<LocalDate, ScheduleDayWithTasks>,
     onTap: (LocalDate) -> Unit,
-    onAddDay: (LocalDate) -> Unit,
+    onHoldDay: (LocalDate) -> Unit,
     onAddRange: (LocalDate, LocalDate) -> Unit,
     onShiftMonth: (Boolean) -> Unit
 ) {
@@ -755,7 +756,7 @@ private fun MonthGrid(
     val first = Recurrence.weekStart(anchor.withDayOfMonth(1))
 
     // ---------- กดค้างแล้วลากเลือกช่วงวัน ----------
-    // กดค้างแล้วปล่อยที่เดิม = เพิ่มกิจกรรมวันนั้น / ลากไปหลายวัน = เพิ่มกิจกรรมให้ทุกวันในช่วง
+    // กดค้างแล้วปล่อยที่เดิม = หน้าต่างตัวเลือกของวันนั้น / ลากไปหลายวัน = หน้าต่างตัวเลือกของทุกวันในช่วง
     // ลากถึงช่องมุมขวาล่าง (หรือเลยตาราง) = เดือนถัดไป / มุมซ้ายบน = เดือนก่อน
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -768,7 +769,7 @@ private fun MonthGrid(
     var holding by remember { mutableStateOf(false) }
     var waveKey by remember { mutableStateOf(0) }
     val currentFirst by rememberUpdatedState(first)
-    val addDay by rememberUpdatedState(onAddDay)
+    val holdDay by rememberUpdatedState(onHoldDay)
     val addRange by rememberUpdatedState(onAddRange)
     val shift by rememberUpdatedState(onShiftMonth)
 
@@ -872,7 +873,7 @@ private fun MonthGrid(
                             scope.launch {
                                 val shown = java.time.temporal.ChronoUnit.DAYS.between(a, b).coerceAtMost(41)
                                 delay(if (look.animate) 260L + shown * 18L else 0L)
-                                if (a == b) addDay(a) else addRange(a, b)
+                                if (a == b) holdDay(a) else addRange(a, b)
                                 holding = false; dragFrom = null; dragTo = null
                             }
                         },
