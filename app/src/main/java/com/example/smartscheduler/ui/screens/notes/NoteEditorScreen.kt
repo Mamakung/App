@@ -116,13 +116,15 @@ class NoteEditorViewModel @Inject constructor(
         withContext(Dispatchers.IO + NonCancellable) {
             runCatching {
                 val f = inkFile(id)
-                if (m.isEmpty()) f.delete()
-                else {
+                if (m.isEmpty()) {
+                    f.delete()
+                } else {
                     f.parentFile?.mkdirs()
                     val tmp = java.io.File(f.parentFile, "ink.json.tmp")
                     tmp.writeText(drawJson.encodeToString(PdfMarks.serializer(), m))
                     if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
                 }
+                Unit
             }
         }
     }
