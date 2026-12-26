@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -171,10 +172,11 @@ object MarkPainter {
     }
 
     @Synchronized
-    fun draw(c: android.graphics.Canvas, marks: PdfMarks, page: Int, w: Float, h: Float, live: MarkStroke? = null) {
-        marks.strokes.forEach { if (it.page == page) drawStroke(c, it, w, h) }
-        live?.takeIf { it.page == page }?.let { drawStroke(c, it, w, h) }
-        marks.texts.forEach { if (it.page == page) drawText(c, it, w, h) }
+    fun draw(c: android.graphics.Canvas, marks: PdfMarks, page: Int, w: Float, h: Float, live: MarkStroke? = null, mapColor: ((Int) -> Int)? = null) {
+        fun st(s: MarkStroke) = if (mapColor == null) s else s.copy(color = mapColor(s.color))
+        marks.strokes.forEach { if (it.page == page) drawStroke(c, st(it), w, h) }
+        live?.takeIf { it.page == page }?.let { drawStroke(c, st(it), w, h) }
+        marks.texts.forEach { if (it.page == page) drawText(c, if (mapColor == null || it.sticky) it else it.copy(color = mapColor(it.color)), w, h) }
     }
 }
 
@@ -207,6 +209,8 @@ class MarkHistory(initial: PdfMarks = PdfMarks(), private val onChange: (PdfMark
         pending = null
         if (old != _marks.value) { push(old); onChange(_marks.value) }
     }
+    /** ยกเลิกการเปลี่ยนที่ค้างอยู่ (เช่น วางนิ้วที่สองเพื่อเลื่อนหน้า) */
+    fun cancelChange() { pending?.let { _marks.value = it }; pending = null }
     fun undo() {
         val prev = undoStack.removeLastOrNull() ?: return
         redoStack.addLast(_marks.value); _marks.value = prev; stacksChanged(); onChange(prev)
@@ -263,9 +267,23 @@ fun rememberMarkTools(default: MarkTool): MarkTools = remember { MarkTools(defau
 /** คำขอพิมพ์/แก้ข้อความหรือโน้ตแปะ (เกิดจากการแตะบนหน้า) */
 data class MarkTextEdit(val existing: MarkText?, val page: Int, val x: Float, val y: Float, val sticky: Boolean)
 
+/** สองนิ้ว: เลื่อนหน้าขึ้นลงจนกว่าจะยกนิ้วทั้งหมด */
+private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.panUntilUp(onPan: (Float) -> Unit) {
+    while (true) {
+        val ev = awaitPointerEvent()
+        val on = ev.changes.filter { it.pressed }
+        if (on.isEmpty()) break
+        if (on.size > 1) onPan(on.map { it.position.y - it.previousPosition.y }.average().toFloat())
+        ev.changes.forEach { it.consume() }
+    }
+}
+
 /**
  * ชั้นวาดที่รับนิ้ว: วางทับหน้า/กระดาน (ขนาดเท่ากัน) แล้วเขียนตามเครื่องมือใน [tools]
  * ลากนิ้วเดียวเพื่อเขียน (สองนิ้ว = ยกเลิกเส้นที่กำลังลาก)
+ *
+ * [scrollY] ไม่ null = วาดบนหน้าที่เลื่อนได้และยาวไม่จำกัด (หน้าโน้ต): ชั้นนี้อยู่นิ่งทับจอ
+ * พิกัด y คิดจากบนสุดของเนื้อหา หารด้วยความกว้าง และสองนิ้วเลื่อนหน้าผ่าน [onPan]
  */
 @Composable
 fun MarkSurface(
@@ -273,8 +291,14 @@ fun MarkSurface(
     page: Int,
     tools: MarkTools,
     onTextRequest: (MarkTextEdit) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    scrollY: (() -> Float)? = null,
+    onPan: ((Float) -> Unit)? = null,
+    mapColor: ((Int) -> Int)? = null
 ) {
+    val flowing = scrollY != null
+    val scrollNow by rememberUpdatedState(scrollY)
+    val panNow by rememberUpdatedState(onPan)
     val vm = history
     val marks by vm.marks.collectAsState()
     var live by remember { mutableStateOf<MarkStroke?>(null) }
@@ -284,15 +308,27 @@ fun MarkSurface(
     val curSize by rememberUpdatedState(tools.sizeOf[tools.tool] ?: 0.4f)
     val curPage by rememberUpdatedState(page)
     val onText by rememberUpdatedState(onTextRequest)
+                // หน้าโน้ต: เส้นเดิมอยู่คนละชั้นกับเส้นที่กำลังลาก จะได้ไม่ต้องวาดใหม่ทั้งหมดทุกครั้งที่นิ้วขยับ
+                if (flowing) Canvas(Modifier.fillMaxSize().graphicsLayer { clip = true }) {
+                    val sy = scrollNow?.invoke() ?: 0f
+                    drawIntoCanvas {
+                        it.save(); it.translate(0f, -sy)
+                        MarkPainter.draw(it.nativeCanvas, marks, page, size.width, size.width, null, mapColor)
+                        it.restore()
+                    }
+                }
                 Canvas(
-                    modifier.fillMaxSize().pointerInput(Unit) {
+                    modifier.fillMaxSize().graphicsLayer { clip = flowing }.pointerInput(flowing) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val W = size.width.toFloat().coerceAtLeast(1f)
-                            val H = size.height.toFloat().coerceAtLeast(1f)
+                            val H = if (flowing) W else size.height.toFloat().coerceAtLeast(1f)
+                            val maxY = if (flowing) Float.MAX_VALUE else 1f
+                            // ระหว่างลากนิ้วเดียวหน้าไม่เลื่อน ใช้ค่าตอนแตะได้ทั้งเส้น
+                            val sy = scrollNow?.invoke() ?: 0f
                             val p0 = curPage
                             fun nx(o: Offset) = (o.x / W).coerceIn(0f, 1f)
-                            fun ny(o: Offset) = (o.y / H).coerceIn(0f, 1f)
+                            fun ny(o: Offset) = ((o.y + sy) / H).coerceIn(0f, maxY)
                             when (val t = curTool) {
                                 MarkTool.PEN, MarkTool.HIGHLIGHT -> {
                                     val pts = arrayListOf(nx(down.position), ny(down.position))
@@ -316,13 +352,15 @@ fun MarkSurface(
                                     }
                                     val s = live
                                     live = null
+                                    if (cancelled) panNow?.let { panUntilUp(it) }
                                     if (!cancelled && s != null) vm.commit(vm.marks.value.copy(strokes = vm.marks.value.strokes + s))
                                 }
                                 MarkTool.ERASER -> {
                                     vm.beginChange()
                                     val r = markSize(t, curSize) * W
-                                    fun eraseAt(o: Offset) {
-                                        eraserAt = o
+                                    fun eraseAt(at: Offset) {
+                                        eraserAt = at
+                                        val o = Offset(at.x, at.y + sy)
                                         val m = vm.marks.value
                                         val strokes = m.strokes.filterNot { s ->
                                             s.page == p0 && (0 until s.pts.size / 2).any { k ->
@@ -338,59 +376,72 @@ fun MarkSurface(
                                     }
                                     eraseAt(down.position)
                                     down.consume()
+                                    var two = false
                                     while (true) {
                                         val ev = awaitPointerEvent()
+                                        if (panNow != null && ev.changes.count { it.pressed } > 1) { two = true; break }
                                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!ch.pressed) break
                                         eraseAt(ch.position)
                                         ch.consume()
                                     }
                                     eraserAt = null
-                                    vm.endChange()
+                                    if (two) { vm.cancelChange(); panNow?.let { panUntilUp(it) } } else vm.endChange()
                                 }
                                 MarkTool.TEXT, MarkTool.NOTE -> {
                                     // แตะที่ว่าง = เพิ่มใหม่ · แตะกล่องเดิม = แก้ไข · ลากกล่องเดิม = ย้าย
-                                    val hit = vm.marks.value.texts.lastOrNull { it.page == p0 && MarkPainter.bounds(it, W, H).contains(down.position.x, down.position.y) }
+                                    val hit = vm.marks.value.texts.lastOrNull { it.page == p0 && MarkPainter.bounds(it, W, H).contains(down.position.x, down.position.y + sy) }
                                     var moved = false
                                     val start = down.position
                                     if (hit != null) vm.beginChange()
                                     down.consume()
+                                    var two = false
                                     while (true) {
                                         val ev = awaitPointerEvent()
+                                        if (panNow != null && ev.changes.count { it.pressed } > 1) { two = true; break }
                                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!ch.pressed) break
                                         val d = ch.position - start
                                         if (!moved && d.getDistance() > viewConfiguration.touchSlop) moved = true
                                         if (moved && hit != null) {
                                             val nxp = (hit.x + d.x / W).coerceIn(0f, 0.95f)
-                                            val nyp = (hit.y + d.y / H).coerceIn(0f, 0.97f)
+                                            val nyp = (hit.y + d.y / H).coerceIn(0f, if (flowing) maxY else 0.97f)
                                             val m = vm.marks.value
                                             vm.setLive(m.copy(texts = m.texts.map { if (it.id == hit.id) it.copy(x = nxp, y = nyp) else it }))
                                         }
                                         ch.consume()
                                     }
-                                    if (hit != null) vm.endChange()
-                                    if (!moved) {
+                                    if (two) { vm.cancelChange(); panNow?.let { panUntilUp(it) } }
+                                    else if (hit != null) vm.endChange()
+                                    if (!moved && !two) {
                                         onText(if (hit != null) MarkTextEdit(hit, p0, hit.x, hit.y, hit.sticky)
-                                        else MarkTextEdit(null, p0, nx(start).coerceAtMost(0.9f), ny(start).coerceAtMost(0.95f), t == MarkTool.NOTE))
+                                        else MarkTextEdit(null, p0, nx(start).coerceAtMost(0.9f), ny(start).coerceAtMost(if (flowing) maxY else 0.95f), t == MarkTool.NOTE))
                                     }
                                 }
                             }
                         }
                     }
                 ) {
-                    drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, marks, page, size.width, size.height, live) }
+                    if (flowing) live?.let { l ->
+                        val sy = scrollNow?.invoke() ?: 0f
+                        drawIntoCanvas {
+                            it.save(); it.translate(0f, -sy)
+                            MarkPainter.draw(it.nativeCanvas, PdfMarks(), page, size.width, size.width, l, mapColor)
+                            it.restore()
+                        }
+                    }
+                    else drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, marks, page, size.width, size.height, live) }
                     eraserAt?.let { o ->
                         val r = markSize(MarkTool.ERASER, tools.sizeOf[MarkTool.ERASER] ?: 0.4f) * size.width
                         drawCircle(Color(0x33000000), r, o)
-                        drawCircle(Color(0xFF18302C), r, o, style = Stroke(2f))
+                        drawCircle(if (flowing) Color(0xFF8A9A95) else Color(0xFF18302C), r, o, style = Stroke(2f))
                     }
                 }
 }
 
 /** แผงเครื่องมือ: ปากกา ไฮไลต์ ยางลบ ข้อความ โน้ต + สี + ขนาด */
 @Composable
-fun MarkToolPanel(tools: MarkTools, multiPage: Boolean, modifier: Modifier = Modifier) {
+fun MarkToolPanel(tools: MarkTools, multiPage: Boolean, modifier: Modifier = Modifier, twoFingerScroll: Boolean = false, mapColor: ((Int) -> Int)? = null) {
     val c = AppTheme.colors
     Column(modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -414,7 +465,7 @@ fun MarkToolPanel(tools: MarkTools, multiPage: Boolean, modifier: Modifier = Mod
                         Box(
                             Modifier.size(30.dp).clip(CircleShape)
                                 .then(if (sel) Modifier.border(2.5.dp, c.ink, CircleShape) else Modifier.border(1.dp, c.line, CircleShape))
-                                .padding(if (sel) 4.dp else 2.dp).clip(CircleShape).background(Color(col))
+                                .padding(if (sel) 4.dp else 2.dp).clip(CircleShape).background(Color(if (tools.tool == MarkTool.NOTE) col else mapColor?.invoke(col) ?: col))
                                 .clickable { tools.colorOf[tools.tool] = col }
                                 .semantics { contentDescription = "สี" }
                         )
@@ -429,7 +480,7 @@ fun MarkToolPanel(tools: MarkTools, multiPage: Boolean, modifier: Modifier = Mod
                 )
                 // ตัวอย่างความหนา
                 Box(Modifier.width(44.dp).height(24.dp), contentAlignment = Alignment.Center) {
-                    val col = Color(tools.colorOf[tools.tool] ?: MarkColors[5])
+                    val col = (tools.colorOf[tools.tool] ?: MarkColors[5]).let { Color(if (tools.tool == MarkTool.NOTE) it else mapColor?.invoke(it) ?: it) }
                     val frac = markSize(tools.tool, tools.sizeOf[tools.tool] ?: 0.4f)
                     val dp = (frac * 360).coerceIn(2f, 22f).dp
                     when (tools.tool) {
@@ -441,7 +492,7 @@ fun MarkToolPanel(tools: MarkTools, multiPage: Boolean, modifier: Modifier = Mod
             }
             Text(
                 when (tools.tool) {
-                    MarkTool.PEN, MarkTool.HIGHLIGHT -> if (multiPage) "ลากนิ้วเดียวเพื่อเขียน · ปุ่ม < > เปลี่ยนหน้า" else "ลากนิ้วเดียวเพื่อเขียนหรือวาด"
+                    MarkTool.PEN, MarkTool.HIGHLIGHT -> if (multiPage) "ลากนิ้วเดียวเพื่อเขียน · ปุ่ม < > เปลี่ยนหน้า" else if (twoFingerScroll) "นิ้วเดียว = วาด · สองนิ้ว = เลื่อนหน้า" else "ลากนิ้วเดียวเพื่อเขียนหรือวาด"
                     MarkTool.ERASER -> "ลากผ่านเส้นหรือข้อความเพื่อลบ · ลบพลาดกดย้อนกลับได้"
                     MarkTool.TEXT -> "แตะบนหน้าเพื่อพิมพ์ · แตะข้อความเดิมเพื่อแก้ · ลากเพื่อย้าย"
                     MarkTool.NOTE -> "แตะบนหน้าเพื่อแปะโน้ต · แตะโน้ตเดิมเพื่อแก้ · ลากเพื่อย้าย"

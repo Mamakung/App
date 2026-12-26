@@ -8,14 +8,15 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -37,9 +38,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -93,10 +98,45 @@ class NoteEditorViewModel @Inject constructor(
 
     private var saveJob: Job? = null
 
+    // ---------- วาดบนหน้าโน้ตโดยตรง (เก็บที่ notes/<id>/ink.json) ----------
+    private val drawJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private var inkJob: Job? = null
+    /** เส้นบนหน้าโน้ต: x และ y เป็นสัดส่วนของความกว้างหน้า y นับจากบนสุดของเนื้อหา */
+    val ink = MarkHistory { saveInkSoon() }
+
+    private fun inkFile(noteId: Long) = java.io.File(repo.noteDir(noteId), "ink.json")
+    private fun saveInkSoon() {
+        inkJob?.cancel()
+        inkJob = viewModelScope.launch { delay(500); writeInk() }
+        scheduleSave()
+    }
+    private suspend fun writeInk() {
+        val id = _note.value?.noteId ?: return
+        val m = ink.marks.value
+        withContext(Dispatchers.IO + NonCancellable) {
+            runCatching {
+                val f = inkFile(id)
+                if (m.isEmpty()) f.delete()
+                else {
+                    f.parentFile?.mkdirs()
+                    val tmp = java.io.File(f.parentFile, "ink.json.tmp")
+                    tmp.writeText(drawJson.encodeToString(PdfMarks.serializer(), m))
+                    if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+                }
+            }
+        }
+    }
+
     init {
         viewModelScope.launch {
             val n = if (argId >= 0) repo.getNote(argId) else null
             val note = n ?: NoteEntity(ownerUid = "", folderId = argFolder).let { it.copy(noteId = repo.saveNote(it)) }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = inkFile(note.noteId)
+                    if (f.exists()) drawJson.decodeFromString(PdfMarks.serializer(), f.readText()) else null
+                }.getOrNull()
+            }?.let { ink.reset(it) }
             _note.value = note
             _blocks.value = NoteDoc.parse(note.body)
         }
@@ -117,20 +157,10 @@ class NoteEditorViewModel @Inject constructor(
         place(media, atId, cursor)
     }
 
-    // ---------- ลายมือ/ภาพวาด ----------
-    private val drawJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    // ---------- กระดานวาดแบบเดิม (โน้ตเก่าที่มีกระดานอยู่แล้วยังเปิดและแก้ได้) ----------
     private val _drawings = MutableStateFlow<Map<String, DrawingData>>(emptyMap())
     val drawings: StateFlow<Map<String, DrawingData>> = _drawings.asStateFlow()
     private val drawJobs = HashMap<String, Job>()
-
-    /** เพิ่มกระดานวาดเปล่าตรงเคอร์เซอร์ คืนบล็อกใหม่ (null = ยังโหลดบันทึกไม่เสร็จ) */
-    fun insertDrawing(atId: String?, cursor: Int): NoteBlock.Drawing? {
-        val n = _note.value ?: return null
-        val b = NoteBlock.Drawing(NoteDoc.newId(), "notes/${n.noteId}/${NoteDoc.newId()}.draw.json")
-        _drawings.value = _drawings.value + (b.path to DrawingData())
-        place(b, atId, cursor)
-        return b
-    }
 
     fun loadDrawing(path: String) {
         if (path in _drawings.value) return
@@ -192,6 +222,7 @@ class NoteEditorViewModel @Inject constructor(
     }
 
     fun delete(onDone: () -> Unit) = viewModelScope.launch {
+        inkJob?.cancel(); saveJob?.cancel()
         _note.value?.let { repo.deleteNote(it.noteId) }
         _note.value = null
         onDone()
@@ -220,8 +251,11 @@ class NoteEditorViewModel @Inject constructor(
         saveJob?.cancel()
         val n = _note.value ?: return
         val blocks = _blocks.value
-        val empty = n.title.isBlank() && blocks.all { it is NoteBlock.Text && it.text.isBlank() }
+        val empty = n.title.isBlank() && ink.marks.value.isEmpty() && blocks.all { it is NoteBlock.Text && it.text.isBlank() }
+        val inkPending = inkJob?.isActive == true
+        inkJob?.cancel()
         GlobalScope.launch(NonCancellable) {
+            if (!empty && inkPending) writeInk()
             if (empty) repo.deleteNote(n.noteId)
             else repo.saveNote(n.copy(body = NoteDoc.serialize(blocks), updatedAt = if (_saved.value) n.updatedAt else System.currentTimeMillis()))
         }
@@ -348,7 +382,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     var drawing by remember { mutableStateOf<NoteBlock.Drawing?>(null) }
     val drawings by viewModel.drawings.collectAsState()
     val firstFocus = remember { FocusRequester() }
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scroll = rememberScrollState()
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
@@ -360,6 +394,31 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
         val b = drawing ?: return@remember null
         val d = drawings[b.path] ?: return@remember null
         MarkHistory(d.marks) { m -> viewModel.saveDrawing(b.path, (viewModel.drawings.value[b.path] ?: d).copy(marks = m)) }
+    }
+
+    // ---- วาดบนพื้นหน้าโน้ตตรงๆ (ไม่มีกระดาษ) ----
+    var inkMode by remember { mutableStateOf(false) }
+    val ink by viewModel.ink.marks.collectAsState()
+    var viewport by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    // โหมดมืด: ปากกาสีเข้มและน้ำเงินมองไม่เห็นบนพื้นดำ จึงแสดงเป็นสีสว่างแทน (ข้อมูลที่เก็บไม่เปลี่ยน)
+    val inkColor: ((Int) -> Int)? = remember(c) {
+        if (!c.dark) null else ({ v: Int ->
+            when (v) { MarkColors[5] -> c.ink.toArgb(); MarkColors[3] -> 0xFF8FA0FF.toInt(); else -> v }
+        })
+    }
+    // ขอบล่างของสิ่งที่วาด (พิกเซล) ให้หน้ายาวพอเลื่อนไปดูได้
+    val inkBottom = remember(ink, viewport.width) {
+        val w = viewport.width.toFloat()
+        var y = 0f
+        ink.strokes.forEach { s -> var i = 1; while (i < s.pts.size) { if (s.pts[i] * w > y) y = s.pts[i] * w; i += 2 } }
+        if (w > 0f) ink.texts.forEach { t -> y = maxOf(y, MarkPainter.bounds(t, w, w).bottom) }
+        y
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    fun startInk() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        inkMode = true
     }
     fun startDrawing(b: NoteBlock.Drawing) {
         focusManager.clearFocus()
@@ -378,13 +437,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     fun leave() { finishDrawing(); viewModel.finish(); onBack() }
     BackHandler { leave() }
     BackHandler(enabled = drawing != null) { finishDrawing() }
-    // กระดานใหม่: เลื่อนให้เห็นทั้งกระดาน
-    LaunchedEffect(drawing?.id) {
-        val id = drawing?.id ?: return@LaunchedEffect
-        val idx = blocks.indexOfFirst { it.id == id }
-        if (idx >= 0) runCatching { listState.animateScrollToItem(idx + 1) }
-    }
-
+    BackHandler(enabled = inkMode) { inkMode = false }
     fun cursorAt(): Pair<String?, Int> {
         val id = activeId ?: blocks.lastOrNull { it is NoteBlock.Text }?.id
         return id to (fields[id]?.selection?.max ?: (blocks.firstOrNull { it.id == id } as? NoteBlock.Text)?.text?.length ?: 0)
@@ -421,8 +474,17 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
             }
         }
 
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
-            item(key = "title") {
+        Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it }) {
+        // ตอนวาด: เผื่อที่ว่างด้านล่างให้เลื่อนลงไปวาดต่อได้
+        val extra = if (inkMode) viewport.height * 0.7f else 0f
+        Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .heightIn(min = with(density) { (maxOf(viewport.height.toFloat(), inkBottom + 24.dp.toPx()) + extra).toDp() })
+                .padding(bottom = with(density) { extra.toDp() })
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            run {
                 var title by remember(note?.noteId) { mutableStateOf(note?.title ?: "") }
                 LaunchedEffect(note?.noteId) { title = note?.title ?: "" }
                 Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -436,12 +498,12 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                     )
                 }
             }
-            items(blocks, key = { it.id }) { b ->
+            blocks.forEach { b -> key(b.id) {
                 when (b) {
                     is NoteBlock.Text -> TextBlock(
                         block = b,
                         value = fields[b.id] ?: TextFieldValue(b.text),
-                        placeholder = if (blocks.size == 1) "เริ่มเขียน… (หัวข้อ ตัวหนา รายการติ๊ก ใช้แถบด้านล่าง)" else null,
+                        placeholder = if (blocks.size == 1 && !inkMode && ink.isEmpty()) "เริ่มเขียน… (หัวข้อ ตัวหนา รายการติ๊ก ใช้แถบด้านล่าง)" else null,
                         onChange = { v -> fields[b.id] = v; viewModel.setText(b.id, v.text) },
                         onFocus = { activeId = b.id; if (drawing != null) finishDrawing() }
                     )
@@ -467,23 +529,36 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                         }
                     }
                 }
-            }
+            } }
+        }
+        // เส้นที่วาดไว้ เลื่อนไปพร้อมเนื้อหา (ไม่รับนิ้ว พิมพ์/แตะข้อความข้างใต้ได้ปกติ)
+        if (!inkMode && !ink.isEmpty()) Canvas(Modifier.matchParentSize()) {
+            drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, ink, 0, size.width, size.width, null, inkColor) }
+        }
+        }
+        // กำลังวาด: ชั้นรับนิ้วอยู่นิ่งทับทั้งหน้า
+        if (inkMode) MarkSurface(
+            viewModel.ink, 0, drawTools, onTextRequest = { drawText = it },
+            scrollY = { scroll.value.toFloat() },
+            onPan = { dy -> scroll.dispatchRawDelta(-dy) },
+            mapColor = inkColor
+        )
         }
 
-        val dh = drawHistory
-        val db = drawing
-        if (db != null && dh != null) {
+        val dh = if (inkMode) viewModel.ink else drawHistory
+        val db = if (inkMode) null else drawing
+        if (dh != null && (inkMode || db != null)) {
             // แถบวาด: แทนแถบจัดรูปแบบตอนกำลังวาด
             val canUndo by dh.canUndo.collectAsState()
             val canRedo by dh.canRedo.collectAsState()
-            val paper = drawings[db.path]?.paperStyle ?: PaperStyle.LINES
+            val paper = db?.let { drawings[it.path]?.paperStyle } ?: PaperStyle.LINES
             Surface(color = c.surface) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = dh::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "ย้อนกลับ") }
                         IconButton(onClick = dh::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "ทำซ้ำ") }
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = {
+                        if (db != null) IconButton(onClick = {
                             val d = drawings[db.path] ?: return@IconButton
                             val next = PaperStyle.values()[(paper.ordinal + 1) % PaperStyle.values().size]
                             viewModel.saveDrawing(db.path, d.copy(paper = next.name))
@@ -494,7 +569,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                             )
                         }
                         Button(
-                            onClick = { finishDrawing() },
+                            onClick = { if (inkMode) { inkMode = false; drawText = null } else finishDrawing() },
                             colors = ButtonDefaults.buttonColors(containerColor = c.ink, contentColor = c.surface),
                             contentPadding = PaddingValues(horizontal = 14.dp)
                         ) {
@@ -503,7 +578,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                             Text("เสร็จ")
                         }
                     }
-                    MarkToolPanel(drawTools, multiPage = false)
+                    MarkToolPanel(drawTools, multiPage = false, twoFingerScroll = inkMode, mapColor = if (inkMode) inkColor else null)
                 }
             }
         } else {
@@ -518,10 +593,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                 ToolButton(Icons.Filled.FormatItalic, "ตัวเอียง") { edit { wrap(it, "_") } }
                 ToolButton(Icons.Filled.CheckBox, "รายการติ๊ก") { edit { togglePrefix(it, NoteDoc.CHECK) } }
                 ToolButton(Icons.AutoMirrored.Filled.FormatListBulleted, "รายการจุด") { edit { togglePrefix(it, NoteDoc.BULLET) } }
-                ToolButton(Icons.Filled.Draw, "เขียน/วาด") {
-                    val (id, cur) = cursorAt()
-                    viewModel.insertDrawing(id, cur)?.let { startDrawing(it) }
-                }
+                ToolButton(Icons.Filled.Draw, "เขียน/วาด") { if (note != null) startInk() }
                 ToolButton(Icons.Filled.Image, "แทรกรูป") { pickImage.launch("image/*") }
                 ToolButton(Icons.Filled.AttachFile, "แนบไฟล์") { pickFile.launch(arrayOf("*/*")) }
             }
@@ -529,7 +601,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
         }
     }
 
-    drawText?.let { e -> drawHistory?.let { h -> MarkTextDialog(h, drawTools, e) { drawText = null } } }
+    drawText?.let { e -> (if (inkMode) viewModel.ink else drawHistory)?.let { h -> MarkTextDialog(h, drawTools, e) { drawText = null } } }
     }
 
     // บันทึกใหม่: โฟกัสที่ชื่อเลย
@@ -545,7 +617,7 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     if (confirmDelete) {
         ConfirmDeleteDialog(
             title = "ลบบันทึกนี้",
-            message = "ลบแล้วย้อนกลับไม่ได้ รูปและไฟล์แนบจะถูกลบด้วย",
+            message = "ลบแล้วย้อนกลับไม่ได้ รูป ไฟล์แนบ และสิ่งที่วาดไว้จะถูกลบด้วย",
             confirmText = "ลบ",
             onConfirm = { confirmDelete = false; viewModel.delete(onBack) },
             onDismiss = { confirmDelete = false }
