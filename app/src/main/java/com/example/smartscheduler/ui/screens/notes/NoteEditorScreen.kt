@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -44,7 +45,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -209,6 +212,57 @@ class NoteEditorViewModel @Inject constructor(
         scheduleSave()
     }
 
+    // ---------- แบ่งหน้า ----------
+
+    /** หลังแทรกหน้าต่อจาก [p]: เลื่อนเส้นที่วาดในหน้าถัดๆ ไปตามไปด้วย */
+    private fun shiftInkAfter(p: Int) {
+        val m = ink.marks.value
+        if (m.pages().none { it > p }) return
+        ink.reset(PdfMarks(
+            m.strokes.map { if (it.page > p) it.copy(page = it.page + 1) else it },
+            m.texts.map { if (it.page > p) it.copy(page = it.page + 1) else it }
+        ))
+        saveInkSoon()
+    }
+
+    /** เพิ่มหน้าว่างต่อจากหน้า [after] (นับจาก 0) */
+    fun addPage(after: Int) {
+        val pages = NoteDoc.pages(_blocks.value).toMutableList()
+        pages.add((after + 1).coerceIn(1, pages.size), listOf(NoteBlock.Text(NoteDoc.newId(), "")))
+        _blocks.value = NoteDoc.joinPages(pages)
+        shiftInkAfter(after)
+        scheduleSave()
+    }
+
+    /** ตัดหน้าตรงเคอร์เซอร์ คืนเลขหน้าใหม่ (null = ไม่ได้อยู่ในข้อความ) */
+    fun splitPage(atId: String?, cursor: Int): Int? {
+        val p = NoteDoc.pages(_blocks.value).indexOfFirst { pg -> pg.any { it.id == atId } }
+        if (p < 0) return null
+        place(NoteBlock.PageBreak(NoteDoc.newId()), atId, cursor)
+        shiftInkAfter(p)
+        return p + 1
+    }
+
+    fun deletePage(p: Int) {
+        val pages = NoteDoc.pages(_blocks.value).toMutableList()
+        if (p !in pages.indices || pages.size < 2) return
+        pages.removeAt(p).forEach { b ->
+            when (b) {
+                is NoteBlock.Image -> repo.fileOf(b.path).delete()
+                is NoteBlock.Attachment -> repo.fileOf(b.path).delete()
+                is NoteBlock.Drawing -> { drawJobs.remove(b.path)?.cancel(); _drawings.value = _drawings.value - b.path; repo.fileOf(b.path).delete() }
+                else -> Unit
+            }
+        }
+        _blocks.value = NoteDoc.joinPages(pages)
+        val m = ink.marks.value
+        ink.reset(PdfMarks(
+            m.strokes.filter { it.page != p }.map { if (it.page > p) it.copy(page = it.page - 1) else it },
+            m.texts.filter { it.page != p }.map { if (it.page > p) it.copy(page = it.page - 1) else it }
+        ))
+        saveInkSoon()
+    }
+
     fun removeMedia(id: String) {
         val b = _blocks.value.firstOrNull { it.id == id } ?: return
         val path = when (b) { is NoteBlock.Image -> b.path; is NoteBlock.Attachment -> b.path; is NoteBlock.Drawing -> b.path; else -> null }
@@ -252,8 +306,12 @@ class NoteEditorViewModel @Inject constructor(
     fun finish() {
         saveJob?.cancel()
         val n = _note.value ?: return
-        val blocks = _blocks.value
-        val empty = n.title.isBlank() && ink.marks.value.isEmpty() && blocks.all { it is NoteBlock.Text && it.text.isBlank() }
+        // บรรทัดว่างท้ายหน้าที่เกิดจากการแตะแล้วไม่ได้พิมพ์ ไม่ต้องเก็บ
+        val blocks = NoteDoc.joinPages(NoteDoc.pages(_blocks.value).map { pg ->
+            val last = pg.lastOrNull()
+            if (last is NoteBlock.Text) pg.dropLast(1) + last.copy(text = last.text.trimEnd('\n')) else pg
+        })
+        val empty = n.title.isBlank() && ink.marks.value.isEmpty() && blocks.all { it is NoteBlock.PageBreak || (it is NoteBlock.Text && it.text.isBlank()) }
         val inkPending = inkJob?.isActive == true
         inkJob?.cancel()
         GlobalScope.launch(NonCancellable) {
@@ -408,13 +466,28 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
             when (v) { MarkColors[5] -> c.ink.toArgb(); MarkColors[3] -> 0xFF8FA0FF.toInt(); else -> v }
         })
     }
-    // ขอบล่างของสิ่งที่วาด (พิกเซล) ให้หน้ายาวพอเลื่อนไปดูได้
-    val inkBottom = remember(ink, viewport.width) {
+    // ---- แบ่งหน้า ----
+    val pages = remember(blocks) { NoteDoc.pages(blocks) }
+    val rects = remember { mutableStateMapOf<Int, PageRect>() }
+    var goPage by remember { mutableStateOf<Int?>(null) }
+    var deletingPage by remember { mutableStateOf<Int?>(null) }
+    val spots = remember { HashMap<String, TextSpot>() }
+    LaunchedEffect(goPage, pages.size) {
+        val p = goPage ?: return@LaunchedEffect
+        if (p >= pages.size) return@LaunchedEffect
+        delay(80) // รอจัดวางหน้าใหม่ก่อน
+        rects[p]?.let { scroll.animateScrollTo(it.top.toInt()) }
+        goPage = null
+    }
+    // ขอบล่างของสิ่งที่วาดในแต่ละหน้า (พิกเซล) ให้หน้ายาวพอ
+    val inkBottom = remember(ink, viewport.width, pages.size) {
         val w = viewport.width.toFloat()
-        var y = 0f
-        ink.strokes.forEach { s -> var i = 1; while (i < s.pts.size) { if (s.pts[i] * w > y) y = s.pts[i] * w; i += 2 } }
-        if (w > 0f) ink.texts.forEach { t -> y = maxOf(y, MarkPainter.bounds(t, w, w).bottom) }
-        y
+        val y = FloatArray(pages.size)
+        ink.strokes.forEach { s ->
+            if (s.page in y.indices) { var i = 1; while (i < s.pts.size) { y[s.page] = maxOf(y[s.page], s.pts[i] * w); i += 2 } }
+        }
+        if (w > 0f) ink.texts.forEach { t -> if (t.page in y.indices) y[t.page] = maxOf(y[t.page], MarkPainter.bounds(t, w, w).bottom) }
+        y.toList()
     }
     val density = androidx.compose.ui.platform.LocalDensity.current
     fun startInk() {
@@ -444,6 +517,21 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
         val id = activeId ?: blocks.lastOrNull { it is NoteBlock.Text }?.id
         return id to (fields[id]?.selection?.max ?: (blocks.firstOrNull { it.id == id } as? NoteBlock.Text)?.text?.length ?: 0)
     }
+    /** แตะที่ว่างใต้ข้อความของหน้า: เติมบรรทัดว่างให้ถึงบรรทัดที่แตะ แล้ววางเคอร์เซอร์ตรงนั้น */
+    fun typeAtLine(b: NoteBlock.Text, page: TextSpot, y: Float) {
+        val spot = spots[b.id] ?: return
+        val pc = page.coords?.takeIf { it.isAttached } ?: return
+        val tc = spot.coords?.takeIf { it.isAttached } ?: return
+        val bottom = pc.localPositionOf(tc, androidx.compose.ui.geometry.Offset.Zero).y + (spot.layout?.size?.height ?: return)
+        val lineH = with(density) { 26.sp.toPx() }
+        if (y < bottom) return
+        val add = ((y - bottom) / lineH).toInt() + 1
+        val text = (fields[b.id]?.text ?: b.text) + "\n".repeat(add)
+        fields[b.id] = TextFieldValue(text, TextRange(text.length))
+        viewModel.setText(b.id, text)
+        runCatching { spot.focus.requestFocus() }
+        keyboard?.show()
+    }
     fun edit(transform: (TextFieldValue) -> TextFieldValue) {
         val id = activeId ?: blocks.firstOrNull { it is NoteBlock.Text }?.id ?: return
         val cur = fields[id] ?: TextFieldValue((blocks.firstOrNull { it.id == id } as? NoteBlock.Text)?.text ?: "")
@@ -470,6 +558,11 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "ตัวเลือกบันทึก") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("แบ่งหน้าตรงเคอร์เซอร์") }, leadingIcon = { Icon(Icons.Filled.ContentCut, null) }, onClick = {
+                        menu = false
+                        val (id, cur) = cursorAt()
+                        viewModel.splitPage(id, cur)?.let { goPage = it }
+                    })
                     DropdownMenuItem(text = { Text("ย้ายไปโฟลเดอร์") }, leadingIcon = { Icon(Icons.Filled.DriveFileMove, null) }, onClick = { menu = false; moving = true })
                     DropdownMenuItem(text = { Text("ลบบันทึก", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirmDelete = true })
                 }
@@ -477,16 +570,24 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
         }
 
         Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { viewport = it }) {
-        // ตอนวาด: เผื่อที่ว่างด้านล่างให้เลื่อนลงไปวาดต่อได้
-        val extra = if (inkMode) viewport.height * 0.7f else 0f
-        Box(Modifier.fillMaxSize().verticalScroll(scroll)) {
-        Column(
+        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+        pages.forEachIndexed { pi, pageBlocks -> key(pageBlocks.firstOrNull()?.id ?: pi) {
+        val lastText = pageBlocks.lastOrNull() as? NoteBlock.Text
+        val pageSpot = remember { TextSpot() }
+        val tapEmpty by rememberUpdatedState { y: Float -> lastText?.let { typeAtLine(it, pageSpot, y) }; Unit }
+        Box(
             Modifier.fillMaxWidth()
-                .heightIn(min = with(density) { (maxOf(viewport.height.toFloat(), inkBottom + 24.dp.toPx()) + extra).toDp() })
-                .padding(bottom = with(density) { extra.toDp() })
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .onGloballyPositioned { co ->
+                    pageSpot.coords = co
+                    val r = PageRect(co.positionInParent().y, co.size.height.toFloat())
+                    if (rects[pi] != r) rects[pi] = r
+                }
+                .heightIn(min = with(density) { maxOf(viewport.width * PAGE_RATIO, inkBottom.getOrElse(pi) { 0f }).toInt().toDp() })
+                // แตะที่ว่างใต้ข้อความ = พิมพ์ตรงบรรทัดนั้น
+                .pointerInput(Unit) { detectTapGestures { tapEmpty(it.y) } }
         ) {
-            run {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+            if (pi == 0) {
                 var title by remember(note?.noteId) { mutableStateOf(note?.title ?: "") }
                 LaunchedEffect(note?.noteId) { title = note?.title ?: "" }
                 Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -500,14 +601,15 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                     )
                 }
             }
-            blocks.forEach { b -> key(b.id) {
+            pageBlocks.forEach { b -> key(b.id) {
                 when (b) {
                     is NoteBlock.Text -> TextBlock(
                         block = b,
                         value = fields[b.id] ?: TextFieldValue(b.text),
                         placeholder = if (blocks.size == 1 && !inkMode && ink.isEmpty()) "เริ่มเขียน… (หัวข้อ ตัวหนา รายการติ๊ก ใช้แถบด้านล่าง)" else null,
                         onChange = { v -> fields[b.id] = v; viewModel.setText(b.id, v.text) },
-                        onFocus = { activeId = b.id; if (drawing != null) finishDrawing() }
+                        onFocus = { activeId = b.id; if (drawing != null) finishDrawing() },
+                        spot = spots.getOrPut(b.id) { TextSpot() }
                     )
                     is NoteBlock.Image -> ImageBlock(viewModel.fileOf(b.path), onRemove = { removing = b })
                     is NoteBlock.Attachment -> AttachmentBlock(b, onOpen = {
@@ -530,18 +632,35 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                             if (active) MarkSurface(drawHistory!!, 0, drawTools, onTextRequest = { drawText = it })
                         }
                     }
+                    is NoteBlock.PageBreak -> Unit // แยกออกเป็นหน้าแล้ว
                 }
             } }
         }
         // เส้นที่วาดไว้ เลื่อนไปพร้อมเนื้อหา (ไม่รับนิ้ว พิมพ์/แตะข้อความข้างใต้ได้ปกติ)
-        if (!inkMode && !ink.isEmpty()) Canvas(Modifier.matchParentSize()) {
-            drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, ink, 0, size.width, size.width, null, inkColor) }
+        if (!inkMode && ink.hasPage(pi)) Canvas(Modifier.matchParentSize()) {
+            drawIntoCanvas { MarkPainter.draw(it.nativeCanvas, ink, pi, size.width, size.width, null, inkColor) }
+        }
+        }
+        if (pages.size > 1) PageStrip(
+            number = pi + 1, total = pages.size,
+            onInsert = { viewModel.addPage(pi); goPage = pi + 1 },
+            onDelete = { deletingPage = pi }
+        )
+        } }
+        TextButton(
+            onClick = { viewModel.addPage(pages.lastIndex); goPage = pages.size },
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 12.dp)
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("เพิ่มหน้า", color = c.muted)
         }
         }
         // กำลังวาด: ชั้นรับนิ้วอยู่นิ่งทับทั้งหน้า
         if (inkMode) MarkSurface(
             viewModel.ink, 0, drawTools, onTextRequest = { drawText = it },
             scrollY = { scroll.value.toFloat() },
+            pageRects = { List(pages.size) { rects[it] ?: PageRect(0f, 0f) } },
             onPan = { dy -> scroll.dispatchRawDelta(-dy) },
             mapColor = inkColor
         )
@@ -560,6 +679,9 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
                         IconButton(onClick = dh::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "ย้อนกลับ") }
                         IconButton(onClick = dh::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "ทำซ้ำ") }
                         Spacer(Modifier.weight(1f))
+                        if (inkMode) IconButton(onClick = { viewModel.addPage(pages.lastIndex); goPage = pages.size }) {
+                            Icon(Icons.Filled.NoteAdd, contentDescription = "เพิ่มหน้า")
+                        }
                         if (db != null) IconButton(onClick = {
                             val d = drawings[db.path] ?: return@IconButton
                             val next = PaperStyle.values()[(paper.ordinal + 1) % PaperStyle.values().size]
@@ -616,6 +738,15 @@ fun NoteEditorScreen(onBack: () -> Unit, viewModel: NoteEditorViewModel = hiltVi
     if (moving) {
         MoveDialog(folders = folders, current = note?.folderId, blocked = emptySet(), onPick = { viewModel.move(it); moving = false }, onDismiss = { moving = false })
     }
+    deletingPage?.let { p ->
+        ConfirmDeleteDialog(
+            title = "ลบหน้า ${p + 1}",
+            message = "ข้อความ รูป ไฟล์แนบ และสิ่งที่วาดในหน้านี้จะถูกลบ ย้อนกลับไม่ได้",
+            confirmText = "ลบ",
+            onConfirm = { deletingPage = null; viewModel.deletePage(p) },
+            onDismiss = { deletingPage = null }
+        )
+    }
     if (confirmDelete) {
         ConfirmDeleteDialog(
             title = "ลบบันทึกนี้",
@@ -641,13 +772,41 @@ private fun ToolButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     IconButton(onClick = onClick) { Icon(icon, contentDescription = label, tint = AppTheme.colors.ink) }
 }
 
+/** สัดส่วนหน้าโน้ต สูง/กว้าง (เท่ากระดาษ A4) */
+private const val PAGE_RATIO = 1.414f
+
+/** ตำแหน่งของช่องพิมพ์/หน้า ไว้คำนวณว่าแตะตรงบรรทัดไหน */
+private class TextSpot {
+    var coords: androidx.compose.ui.layout.LayoutCoordinates? = null
+    var layout: TextLayoutResult? = null
+    val focus = FocusRequester()
+}
+
+/** แถบคั่นใต้แต่ละหน้า: เลขหน้า + แทรก/ลบหน้า */
+@Composable
+private fun PageStrip(number: Int, total: Int, onInsert: () -> Unit, onDelete: () -> Unit) {
+    val c = AppTheme.colors
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().background(c.surface).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("หน้า $number / $total", style = MaterialTheme.typography.labelMedium, color = c.muted, modifier = Modifier.weight(1f))
+        Box {
+            IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreHoriz, contentDescription = "ตัวเลือกหน้า $number", tint = c.muted) }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("แทรกหน้าต่อจากหน้านี้") }, leadingIcon = { Icon(Icons.Filled.Add, null) }, onClick = { open = false; onInsert() })
+                DropdownMenuItem(text = { Text("ลบหน้านี้", color = MaterialTheme.colorScheme.error) }, leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) }, onClick = { open = false; onDelete() })
+            }
+        }
+    }
+}
+
 @Composable
 private fun TextBlock(
     block: NoteBlock.Text,
     value: TextFieldValue,
     placeholder: String?,
     onChange: (TextFieldValue) -> Unit,
-    onFocus: () -> Unit
+    onFocus: () -> Unit,
+    spot: TextSpot
 ) {
     val c = AppTheme.colors
     val formatting = remember(c) { NoteFormatting(c.ink, c.muted, c.rest) }
@@ -662,10 +821,12 @@ private fun TextBlock(
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink, lineHeight = 26.sp),
             cursorBrush = SolidColor(c.ink),
             visualTransformation = formatting,
-            onTextLayout = { layout = it },
+            onTextLayout = { layout = it; spot.layout = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 32.dp)
+                .onGloballyPositioned { spot.coords = it }
+                .focusRequester(spot.focus)
                 .onFocusChanged { if (it.isFocused) onFocus() }
                 // แตะช่องติ๊กหน้าบรรทัด = ติ๊ก/เอาติ๊กออก
                 .pointerInputCheckbox(

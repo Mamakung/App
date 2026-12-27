@@ -267,6 +267,9 @@ fun rememberMarkTools(default: MarkTool): MarkTools = remember { MarkTools(defau
 /** คำขอพิมพ์/แก้ข้อความหรือโน้ตแปะ (เกิดจากการแตะบนหน้า) */
 data class MarkTextEdit(val existing: MarkText?, val page: Int, val x: Float, val y: Float, val sticky: Boolean)
 
+/** ตำแหน่งของหน้าโน้ตในเนื้อหา (พิกเซล นับจากบนสุดของเนื้อหา) */
+data class PageRect(val top: Float, val height: Float)
+
 /** สองนิ้ว: เลื่อนหน้าขึ้นลงจนกว่าจะยกนิ้วทั้งหมด */
 private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.panUntilUp(onPan: (Float) -> Unit) {
     while (true) {
@@ -282,8 +285,8 @@ private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.pan
  * ชั้นวาดที่รับนิ้ว: วางทับหน้า/กระดาน (ขนาดเท่ากัน) แล้วเขียนตามเครื่องมือใน [tools]
  * ลากนิ้วเดียวเพื่อเขียน (สองนิ้ว = ยกเลิกเส้นที่กำลังลาก)
  *
- * [scrollY] ไม่ null = วาดบนหน้าที่เลื่อนได้และยาวไม่จำกัด (หน้าโน้ต): ชั้นนี้อยู่นิ่งทับจอ
- * พิกัด y คิดจากบนสุดของเนื้อหา หารด้วยความกว้าง และสองนิ้วเลื่อนหน้าผ่าน [onPan]
+ * [scrollY] ไม่ null = วาดบนหน้าโน้ตที่เลื่อนได้ (หลายหน้าต่อกันตาม [pageRects]): ชั้นนี้อยู่นิ่งทับจอ
+ * พิกัด y คิดจากบนสุดของหน้านั้น หารด้วยความกว้าง และสองนิ้วเลื่อนหน้าผ่าน [onPan]
  */
 @Composable
 fun MarkSurface(
@@ -293,12 +296,14 @@ fun MarkSurface(
     onTextRequest: (MarkTextEdit) -> Unit,
     modifier: Modifier = Modifier,
     scrollY: (() -> Float)? = null,
+    pageRects: () -> List<PageRect> = { emptyList() },
     onPan: ((Float) -> Unit)? = null,
     mapColor: ((Int) -> Int)? = null
 ) {
     val flowing = scrollY != null
     val scrollNow by rememberUpdatedState(scrollY)
     val panNow by rememberUpdatedState(onPan)
+    val rectsNow by rememberUpdatedState(pageRects)
     val vm = history
     val marks by vm.marks.collectAsState()
     var live by remember { mutableStateOf<MarkStroke?>(null) }
@@ -311,10 +316,13 @@ fun MarkSurface(
                 // หน้าโน้ต: เส้นเดิมอยู่คนละชั้นกับเส้นที่กำลังลาก จะได้ไม่ต้องวาดใหม่ทั้งหมดทุกครั้งที่นิ้วขยับ
                 if (flowing) Canvas(Modifier.fillMaxSize().graphicsLayer { clip = true }) {
                     val sy = scrollNow?.invoke() ?: 0f
-                    drawIntoCanvas {
-                        it.save(); it.translate(0f, -sy)
-                        MarkPainter.draw(it.nativeCanvas, marks, page, size.width, size.width, null, mapColor)
-                        it.restore()
+                    rectsNow().forEachIndexed { i, r ->
+                        if (r.top + r.height < sy || r.top > sy + size.height) return@forEachIndexed
+                        drawIntoCanvas {
+                            it.save(); it.translate(0f, r.top - sy)
+                            MarkPainter.draw(it.nativeCanvas, marks, i, size.width, size.width, null, mapColor)
+                            it.restore()
+                        }
                     }
                 }
                 Canvas(
@@ -323,10 +331,19 @@ fun MarkSurface(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val W = size.width.toFloat().coerceAtLeast(1f)
                             val H = if (flowing) W else size.height.toFloat().coerceAtLeast(1f)
-                            val maxY = if (flowing) Float.MAX_VALUE else 1f
+                            // หน้าโน้ต: เขียนลงหน้าที่นิ้วแตะ แตะนอกหน้า (แถบคั่น) ใช้เลื่อนสองนิ้วได้อย่างเดียว
+                            val scroll0 = scrollNow?.invoke() ?: 0f
+                            val rects = if (flowing) rectsNow() else emptyList()
+                            val hitPage = rects.indexOfFirst { (down.position.y + scroll0) in it.top..(it.top + it.height) }
+                            if (flowing && hitPage < 0) {
+                                down.consume()
+                                panNow?.let { panUntilUp(it) }
+                                return@awaitEachGesture
+                            }
+                            val maxY = if (flowing) rects[hitPage].height / W else 1f
                             // ระหว่างลากนิ้วเดียวหน้าไม่เลื่อน ใช้ค่าตอนแตะได้ทั้งเส้น
-                            val sy = scrollNow?.invoke() ?: 0f
-                            val p0 = curPage
+                            val sy = if (flowing) scroll0 - rects[hitPage].top else 0f
+                            val p0 = if (flowing) hitPage else curPage
                             fun nx(o: Offset) = (o.x / W).coerceIn(0f, 1f)
                             fun ny(o: Offset) = ((o.y + sy) / H).coerceIn(0f, maxY)
                             when (val t = curTool) {
@@ -405,7 +422,7 @@ fun MarkSurface(
                                         if (!moved && d.getDistance() > viewConfiguration.touchSlop) moved = true
                                         if (moved && hit != null) {
                                             val nxp = (hit.x + d.x / W).coerceIn(0f, 0.95f)
-                                            val nyp = (hit.y + d.y / H).coerceIn(0f, if (flowing) maxY else 0.97f)
+                                            val nyp = (hit.y + d.y / H).coerceIn(0f, if (flowing) (maxY - 0.04f).coerceAtLeast(0f) else 0.97f)
                                             val m = vm.marks.value
                                             vm.setLive(m.copy(texts = m.texts.map { if (it.id == hit.id) it.copy(x = nxp, y = nyp) else it }))
                                         }
@@ -415,7 +432,7 @@ fun MarkSurface(
                                     else if (hit != null) vm.endChange()
                                     if (!moved && !two) {
                                         onText(if (hit != null) MarkTextEdit(hit, p0, hit.x, hit.y, hit.sticky)
-                                        else MarkTextEdit(null, p0, nx(start).coerceAtMost(0.9f), ny(start).coerceAtMost(if (flowing) maxY else 0.95f), t == MarkTool.NOTE))
+                                        else MarkTextEdit(null, p0, nx(start).coerceAtMost(0.9f), ny(start).coerceAtMost(if (flowing) (maxY - 0.05f).coerceAtLeast(0f) else 0.95f), t == MarkTool.NOTE))
                                     }
                                 }
                             }
@@ -423,10 +440,10 @@ fun MarkSurface(
                     }
                 ) {
                     if (flowing) live?.let { l ->
-                        val sy = scrollNow?.invoke() ?: 0f
+                        val sy = (scrollNow?.invoke() ?: 0f) - (rectsNow().getOrNull(l.page)?.top ?: 0f)
                         drawIntoCanvas {
                             it.save(); it.translate(0f, -sy)
-                            MarkPainter.draw(it.nativeCanvas, PdfMarks(), page, size.width, size.width, l, mapColor)
+                            MarkPainter.draw(it.nativeCanvas, PdfMarks(), l.page, size.width, size.width, l, mapColor)
                             it.restore()
                         }
                     }

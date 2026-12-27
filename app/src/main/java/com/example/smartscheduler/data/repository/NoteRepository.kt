@@ -26,6 +26,8 @@ sealed class NoteBlock {
     data class Attachment(override val id: String, val path: String, val name: String, val size: Long) : NoteBlock()
     /** ลายมือ/ภาพวาด: เส้นเก็บเป็น JSON ที่ [path] */
     data class Drawing(override val id: String, val path: String) : NoteBlock()
+    /** ขึ้นหน้าใหม่ */
+    data class PageBreak(override val id: String) : NoteBlock()
 }
 
 object NoteDoc {
@@ -48,6 +50,7 @@ object NoteDoc {
                 when (o.optString("t")) {
                     "img" -> out += NoteBlock.Image(newId(), o.getString("p"))
                     "file" -> out += NoteBlock.Attachment(newId(), o.getString("p"), o.optString("n"), o.optLong("s"))
+                    "page" -> out += NoteBlock.PageBreak(newId())
                     "draw" -> out += NoteBlock.Drawing(newId(), o.getString("p"))
                     else -> out += NoteBlock.Text(newId(), o.optString("x"))
                 }
@@ -65,6 +68,7 @@ object NoteDoc {
                     is NoteBlock.Image -> JSONObject().put("t", "img").put("p", b.path)
                     is NoteBlock.Attachment -> JSONObject().put("t", "file").put("p", b.path).put("n", b.name).put("s", b.size)
                     is NoteBlock.Drawing -> JSONObject().put("t", "draw").put("p", b.path)
+                    is NoteBlock.PageBreak -> JSONObject().put("t", "page")
                 }
             )
         }
@@ -87,6 +91,18 @@ object NoteDoc {
         if (out.lastOrNull() !is NoteBlock.Text) out += NoteBlock.Text(newId(), "")
         return out
     }
+
+    /** แยกเป็นหน้าๆ (ไม่รวมตัวคั่นหน้า) มีอย่างน้อย 1 หน้าเสมอ */
+    fun pages(blocks: List<NoteBlock>): List<List<NoteBlock>> {
+        val out = mutableListOf(mutableListOf<NoteBlock>())
+        for (b in blocks) { if (b is NoteBlock.PageBreak) out.add(mutableListOf()) else out.last().add(b) }
+        return out
+    }
+
+    /** รวมหน้ากลับเป็นรายการเดียว */
+    fun joinPages(pages: List<List<NoteBlock>>): List<NoteBlock> = normalize(
+        pages.flatMapIndexed { i, p -> if (i == 0) p else listOf(NoteBlock.PageBreak(newId())) + p }
+    )
 
     /** ข้อความล้วน (ไว้ค้นหา/แสดงตัวอย่าง) */
     fun plain(body: String): String = parse(body).filterIsInstance<NoteBlock.Text>().joinToString("\n") { it.text }
